@@ -18,6 +18,7 @@ using Microsoft.EntityFrameworkCore;
 using RecurPixel.Notify;
 using RecurPixel.Notify.Configuration;
 using RecurPixel.Notify.Dashboard.EfCore;
+using RecurPixel.Notify.Playground;
 
 var builder = WebApplication.CreateBuilder(args);
 var cfg = builder.Configuration;

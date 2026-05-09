@@ -26,20 +26,20 @@ That's it! The workflow will use this key to push all packages.
 ### Step 1: Create a Git tag
 
 ```bash
-git tag v0.2.0-beta.1
-git push origin v0.2.0-beta.1
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 Or update `Directory.Build.props` first:
 ```xml
-<Version>0.2.0-beta.1</Version>
+<Version>0.3.0</Version>
 ```
 
 ### Step 2: Create GitHub Release
 
 1. Go to: **Code → Releases → Draft a new release**
-2. **Choose a tag**: select `v0.2.0-beta.1`
-3. **Release title**: `v0.2.0-beta.1`
+2. **Choose a tag**: select `v0.3.0`
+3. **Release title**: `v0.3.0`
 4. **Describe this release**: Copy from [CHANGELOG.md](CHANGELOG.md)
 5. **Pre-release**: Check this for beta/alpha versions
 6. Click **Publish release**
@@ -50,7 +50,7 @@ The workflow automatically:
 1. ✅ Checks out code
 2. ✅ Builds solution (Release)
 3. ✅ Runs all tests
-4. ✅ Packs 35 NuGet packages
+4. ✅ Packs 39 NuGet packages
 5. ✅ Pushes to NuGet.org
 6. ✅ Attaches packages as release assets
 
@@ -64,8 +64,9 @@ All packages in one go:
 - **Tier 0:** `RecurPixel.Notify.Core`
 - **Tier 1:** `RecurPixel.Notify.Orchestrator`
 - **Tier 2:** `RecurPixel.Notify` (meta-package)
-- **Tier 3:** 31 adapters (Email, SMS, Push, WhatsApp, Chat, Social, InApp)
-- **Tier 4:** `RecurPixel.Notify.Sdk` (meta-package)
+- **Tier 3:** 33 adapters + `RecurPixel.Notify.Dashboard` (Email, SMS, Push, WhatsApp, Chat, Social, InApp)
+- **Tier 4:** `RecurPixel.Notify.Dashboard.EfCore` (depends on Dashboard)
+- **Tier 5:** `RecurPixel.Notify.Sdk` (meta-package)
 
 Each package includes both `.nupkg` and `.snupkg` (symbol packages).
 

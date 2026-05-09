@@ -3,12 +3,13 @@
     Publishes all RecurPixel.Notify packages to NuGet.org in dependency order.
 
 .DESCRIPTION
-    Packs and pushes all 35 packages in five tiers:
+    Packs and pushes all 39 packages in six tiers:
       Tier 0: Core (no dependencies)
       Tier 1: Orchestrator (depends on Core)
       Tier 2: RecurPixel.Notify meta-package (depends on Core + Orchestrator)
-      Tier 3: All 31 adapters (depend on Core)
-      Tier 4: SDK meta-package (depends on everything)
+      Tier 3: All 33 adapters + Dashboard (depend on Core)
+      Tier 4: Dashboard.EfCore (depends on Dashboard)
+      Tier 5: SDK meta-package (depends on everything)
 
     Each tier waits for NuGet indexing before proceeding to the next.
 
@@ -132,10 +133,14 @@ $Tier3 = @(
     "RecurPixel.Notify.Push.Expo"
     "RecurPixel.Notify.Push.OneSignal"
 
+    # SMS adapters (continued)
+    "RecurPixel.Notify.Sms.Msg91"
+
     # WhatsApp adapters
     "RecurPixel.Notify.WhatsApp.Twilio"
     "RecurPixel.Notify.WhatsApp.MetaCloud"
     "RecurPixel.Notify.WhatsApp.Vonage"
+    "RecurPixel.Notify.WhatsApp.Msg91"
 
     # Chat and Social adapters
     "RecurPixel.Notify.Slack"
@@ -150,13 +155,19 @@ $Tier3 = @(
 
     # Other
     "RecurPixel.Notify.InApp"
+    "RecurPixel.Notify.Dashboard"
 )
 
 $Tier4 = @(
+    # Dashboard.EfCore depends on Dashboard — must index first
+    "RecurPixel.Notify.Dashboard.EfCore"
+)
+
+$Tier5 = @(
     "RecurPixel.Notify.Sdk"
 )
 
-$AllPackages = $Tier0 + $Tier1 + $Tier2 + $Tier3 + $Tier4
+$AllPackages = $Tier0 + $Tier1 + $Tier2 + $Tier3 + $Tier4 + $Tier5
 
 # --- Helper functions ---
 
@@ -331,12 +342,16 @@ Wait-ForIndexing -Seconds $IndexWaitSeconds -TierName "Orchestrator"
 Push-Tier -TierName "Tier 2 - RecurPixel.Notify Meta-package" -Packages $Tier2
 Wait-ForIndexing -Seconds $IndexWaitSeconds -TierName "RecurPixel.Notify"
 
-# Tier 3: Adapters
-Push-Tier -TierName "Tier 3 - Adapters" -Packages $Tier3
-Wait-ForIndexing -Seconds $IndexWaitSeconds -TierName "Adapters"
+# Tier 3: Adapters + Dashboard
+Push-Tier -TierName "Tier 3 - Adapters + Dashboard" -Packages $Tier3
+Wait-ForIndexing -Seconds $IndexWaitSeconds -TierName "Adapters + Dashboard"
 
-# Tier 4: SDK meta-package
-Push-Tier -TierName "Tier 4 - SDK Meta-package" -Packages $Tier4
+# Tier 4: Dashboard.EfCore
+Push-Tier -TierName "Tier 4 - Dashboard.EfCore" -Packages $Tier4
+Wait-ForIndexing -Seconds $IndexWaitSeconds -TierName "Dashboard.EfCore"
+
+# Tier 5: SDK meta-package
+Push-Tier -TierName "Tier 5 - SDK Meta-package" -Packages $Tier5
 
 # --- Done ---
 
