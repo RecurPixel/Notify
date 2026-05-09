@@ -353,7 +353,7 @@ The `NotificationLog` entity is written after every send attempt. The `FromResul
 
 ## Playground
 
-The [sample playground](https://github.com/recurpixel/RecurPixel.Notify/tree/main/samples/RecurPixel.Notify.Playground) ships a Swagger UI at `/swagger` that wires up all notification endpoints — Welcome email, Order (parallel email + inapp), Bulk order, Critical alert with fallback, and InApp-only — against a local Mailpit SMTP server and a SQLite dashboard.
+The [sample playground](https://github.com/RecurPixel/Notify/tree/main/samples/RecurPixel.Notify.Playground) ships a Swagger UI at `/swagger` that wires up all notification endpoints — Welcome email, Order (parallel email + inapp), Bulk order, Critical alert with fallback, and InApp-only — against a local Mailpit SMTP server and a SQLite dashboard.
 
 ![Swagger UI showing all 5 playground endpoints grouped by tag — Bulk, Email, Email+InApp, Fallback, InApp](images/swagger-ui.png)
 
