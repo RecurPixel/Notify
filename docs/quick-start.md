@@ -53,6 +53,8 @@ await notify.Email.SendAsync(new NotificationPayload
 
 ## SMS
 
+**Twilio:**
+
 ```json
 "Sms": {
   "Provider": "twilio",
@@ -60,10 +62,19 @@ await notify.Email.SendAsync(new NotificationPayload
 }
 ```
 
+**MSG91:**
+
+```json
+"Sms": {
+  "Provider": "msg91",
+  "Msg91": { "AuthKey": "xxxxxxxxxxxxxxxxxxxxxxxxxx", "SenderId": "NOTIFY", "Route": "4" }
+}
+```
+
 ```csharp
 await notify.Sms.SendAsync(new NotificationPayload
 {
-    To   = "+919876543210",
+    To   = "919876543210",   // digits only, no + prefix for MSG91
     Body = "Your OTP is 482910. Valid for 5 minutes."
 });
 ```
@@ -92,6 +103,8 @@ await notify.Push.SendAsync(new NotificationPayload
 
 ## WhatsApp
 
+**Twilio:**
+
 ```json
 "WhatsApp": {
   "Provider": "twilio",
@@ -102,7 +115,28 @@ await notify.Push.SendAsync(new NotificationPayload
 ```csharp
 await notify.WhatsApp.SendAsync(new NotificationPayload
 {
-    To   = "whatsapp:+919876543210",
+    To   = "whatsapp:+919876543210",   // whatsapp: prefix required for Twilio
+    Body = "Your order has been dispatched."
+});
+```
+
+**MSG91:**
+
+```json
+"WhatsApp": {
+  "Provider": "msg91",
+  "Msg91": {
+    "AuthKey": "xxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "IntegratedNumber": "919876543210",
+    "Namespace": "your-waba-namespace"
+  }
+}
+```
+
+```csharp
+await notify.WhatsApp.SendAsync(new NotificationPayload
+{
+    To   = "919876543210",   // digits only, no + prefix for MSG91
     Body = "Your order has been dispatched."
 });
 ```

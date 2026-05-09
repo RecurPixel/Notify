@@ -265,28 +265,40 @@ dotnet add package RecurPixel.Notify.Dashboard
 dotnet add package RecurPixel.Notify.Dashboard.EfCore
 ```
 
+**Option A — standalone context** (own connection string, own migration):
+
 ```csharp
-// Program.cs — add BEFORE AddRecurPixelNotify
-builder.Services.AddNotifyDashboard(opts =>
-{
-    opts.RequireRole = "Admin";  // secure it before production
-});
+builder.Services.AddNotifyDashboard(opts => opts.RequireRole = "Admin");
 builder.Services.AddNotifyDashboardEfCore(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("NotifyDashboard")));
 ```
 
-```csharp
-// Program.cs — add middleware
-app.UseAuthentication();
-app.UseAuthorization();
-app.UseNotifyDashboard();  // serves at /notify-dashboard by default
-```
-
-Run the EF Core migration once:
-
 ```bash
 dotnet ef migrations add AddNotifyDashboard --context NotifyDashboardDbContext
 dotnet ef database update --context NotifyDashboardDbContext
+```
+
+**Option B — plug into your existing DbContext** (recommended — one DB, one migration):
+
+Add `modelBuilder.AddNotifyDashboard()` to your existing context's `OnModelCreating`, then:
+
+```csharp
+builder.Services.AddNotifyDashboard(opts => opts.RequireRole = "Admin");
+builder.Services.AddDbContext<AppDbContext>(...);       // your existing registration
+builder.Services.AddNotifyDashboardEfCore<AppDbContext>();
+```
+
+```bash
+dotnet ef migrations add AddNotifyDashboard --context AppDbContext
+dotnet ef database update --context AppDbContext
+```
+
+Wire the middleware:
+
+```csharp
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseNotifyDashboard();  // serves at /notify-dashboard by default
 ```
 
 The dashboard is now at `/notify-dashboard`. See [Dashboard](dashboard) for the full reference including the REST API, custom stores, and auth options.

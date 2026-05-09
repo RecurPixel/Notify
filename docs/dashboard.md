@@ -45,35 +45,71 @@ dotnet add package RecurPixel.Notify.Dashboard.EfCore
 
 ### 1 — Register the data layer
 
-In `Program.cs`, call `AddNotifyDashboard()` and `AddNotifyDashboardEfCore()`:
+Two setup options. Pick the one that fits your project.
+
+**Option A — Standalone context** (own connection string, own migration table, simplest to get started)
 
 ```csharp
-// SQL Server
 builder.Services.AddNotifyDashboard();
+
+// SQL Server
 builder.Services.AddNotifyDashboardEfCore(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("NotifyDashboard")));
 
 // PostgreSQL
-builder.Services.AddNotifyDashboard();
 builder.Services.AddNotifyDashboardEfCore(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("NotifyDashboard")));
 
 // SQLite (development / small deployments)
-builder.Services.AddNotifyDashboard();
 builder.Services.AddNotifyDashboardEfCore(options =>
     options.UseSqlite("Data Source=notify-dashboard.db"));
 ```
 
-Call these **before** `AddRecurPixelNotify()`.
-
-### 2 — Add the EF Core migration
+Then add the migration for the standalone context:
 
 ```bash
 dotnet ef migrations add AddNotifyDashboard --context NotifyDashboardDbContext
 dotnet ef database update --context NotifyDashboardDbContext
 ```
 
-### 3 — Wire the middleware
+---
+
+**Option B — Plug into your existing DbContext** (one DB, one migration run — recommended for most apps)
+
+Your `DbContext` must call `builder.AddNotifyDashboard()` in `OnModelCreating` to add the `NotificationLogs` table to its model:
+
+```csharp
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.AddNotifyDashboard();  // adds NotificationLogs table + indexes
+    }
+}
+```
+
+Register your context and point the dashboard at it:
+
+```csharp
+builder.Services.AddNotifyDashboard();
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddNotifyDashboardEfCore<AppDbContext>();
+```
+
+Then add a migration to your existing context:
+
+```bash
+dotnet ef migrations add AddNotifyDashboard --context AppDbContext
+dotnet ef database update --context AppDbContext
+```
+
+The `NotificationLogs` table is added alongside your own tables in the same database and migration history.
+
+### 2 — Wire the middleware
 
 ```csharp
 app.UseNotifyDashboard();
@@ -87,22 +123,63 @@ That's all. The dashboard is now live at `/notify-dashboard`.
 
 ## Minimal Program.cs Example
 
+**Option A — standalone context:**
+
 ```csharp
 using RecurPixel.Notify;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ① Dashboard data layer
+// ① Dashboard — standalone context
 builder.Services.AddNotifyDashboard(opts =>
 {
-    opts.PageTitle  = "My App — Notifications";
+    opts.PageTitle   = "My App — Notifications";
     opts.RequireRole = "Admin";
-    opts.PageSize   = 25;
+    opts.PageSize    = 25;
 });
 builder.Services.AddNotifyDashboardEfCore(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("NotifyDashboard")));
 
-// ② Existing notify registration (no changes needed)
+// ② Existing notify registration — no changes needed
+builder.Services.AddRecurPixelNotify(
+    notifyOptions => builder.Configuration.GetSection("Notify").Bind(notifyOptions),
+    orchestratorOptions =>
+    {
+        orchestratorOptions.DefineEvent("order.confirmed", e => e
+            .UseChannels("email", "sms")
+            .WithRetry(maxAttempts: 3, delayMs: 500));
+    });
+
+var app = builder.Build();
+
+// ③ Dashboard middleware
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseNotifyDashboard();
+
+app.MapControllers();
+app.Run();
+```
+
+**Option B — plug into your existing DbContext:**
+
+```csharp
+using RecurPixel.Notify;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// ① Dashboard — reuses your existing AppDbContext
+//    (AppDbContext must call modelBuilder.AddNotifyDashboard() in OnModelCreating)
+builder.Services.AddNotifyDashboard(opts =>
+{
+    opts.PageTitle   = "My App — Notifications";
+    opts.RequireRole = "Admin";
+});
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddNotifyDashboardEfCore<AppDbContext>();
+
+// ② Existing notify registration — no changes needed
 builder.Services.AddRecurPixelNotify(
     notifyOptions => builder.Configuration.GetSection("Notify").Bind(notifyOptions),
     orchestratorOptions =>

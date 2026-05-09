@@ -24,8 +24,8 @@ A modular, DI-native NuGet notification library for ASP.NET Core. Drop it in. Br
 
 RecurPixel.Notify is a pure .NET library — not a platform, not SaaS, no external dependency. It handles multi-channel notification delivery (Email, SMS, Push, WhatsApp, Slack, Discord, Teams, Mattermost, Rocket.Chat, Telegram, Facebook, LINE, Viber, In-App) through a single consistent interface.
 
-**You bring:** your API keys, your message content, your delivery log table.
-**We handle:** provider API calls, retry with exponential backoff, cross-channel fallback chains, parallel dispatch, and delivery hooks.
+**You bring:** your API keys, your message content.
+**We handle:** provider API calls, retry with exponential backoff, cross-channel fallback chains, parallel dispatch, delivery hooks, and optional delivery log dashboard.
 
 ---
 
@@ -95,7 +95,8 @@ See [Usage Tiers](usage-tiers) to understand which option fits your use case.
 - **DI-native** — registers via `AddRecurPixelNotify()`, injected as `INotifyService`
 - **Config agnostic** — accepts `IConfiguration`, options builder, or a raw POCO
 - **Content agnostic** — we deliver the payload, you build the subject and body
-- **Hook-based logging** — `OnDelivery()` callback, you write to your own DB
+- **Config-filtered registration** — only adapters with credentials present get registered; unconfigured providers have zero DI footprint
+- **Pluggable observability** — `OnDelivery()` hook for user-owned logging, or drop in `RecurPixel.Notify.Dashboard` for a zero-config delivery log with embedded UI
 
 ---
 

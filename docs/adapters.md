@@ -428,7 +428,7 @@ dotnet add package RecurPixel.Notify.Sms.Msg91
   "Msg91": {
     "AuthKey": "xxxxxxxxxxxxxxxxxxxxxxxxxx",
     "SenderId": "NOTIFY",
-    "Country": "91"
+    "Route": "4"
   }
 }
 ```
@@ -436,12 +436,12 @@ dotnet add package RecurPixel.Notify.Sms.Msg91
 | Field | Required | Description |
 |---|---|---|
 | `AuthKey` | ✅ | MSG91 API authentication key |
-| `SenderId` | ✅ | 6-character alphanumeric sender ID registered in your MSG91 account |
-| `Country` | ❌ | Country code without `+` prefix (default: `"91"` for India) |
+| `SenderId` | ✅ | Up to 6-character alphanumeric sender ID registered in your MSG91 account |
+| `Route` | ❌ | MSG91 route. `"4"` = transactional (default), `"1"` = promotional |
 
 **Payload fields used:** `To` = recipient phone number (digits only, no `+`). `Body` = message text.
 
-**Native bulk:** ✅ Yes — uses MSG91 batch SMS API; all recipients submitted in a single call.
+**Native bulk:** ❌ No — MSG91 SMS has no batch API. Base class loops single sends with a concurrency cap.
 
 ---
 
@@ -674,7 +674,8 @@ dotnet add package RecurPixel.Notify.WhatsApp.Msg91
   "Provider": "msg91",
   "Msg91": {
     "AuthKey": "xxxxxxxxxxxxxxxxxxxxxxxxxx",
-    "IntegratedNumber": "919876543210"
+    "IntegratedNumber": "919876543210",
+    "Namespace": "your-waba-namespace"
   }
 }
 ```
@@ -683,6 +684,7 @@ dotnet add package RecurPixel.Notify.WhatsApp.Msg91
 |---|---|---|
 | `AuthKey` | ✅ | MSG91 API authentication key |
 | `IntegratedNumber` | ✅ | WhatsApp Business number without `+` (e.g. `919876543210` for +91 98765 43210) |
+| `Namespace` | ❌ | WhatsApp Business Account namespace for approved template messages |
 
 **Payload fields:** `To` = recipient phone number (digits only, no `+`). `Body` = message text.
 

@@ -23,11 +23,12 @@ v0.3.0 adds four new packages and three new fields on `NotifyResult`. Opt in to 
 
 **New `NotifyResult` fields:**
 
-| Field          | Type                        | Description                                           |
-| -------------- | --------------------------- | ----------------------------------------------------- |
-| `EventName`    | `string?`                   | The event name that produced this result              |
-| `BulkBatchId`  | `string?`                   | Shared correlation ID across all results in a bulk send |
-| `Subject`      | `string?`                   | Notification subject, populated from the payload      |
+| Field          | Type                               | Description                                           |
+| -------------- | ---------------------------------- | ----------------------------------------------------- |
+| `EventName`    | `string?`                          | The event name that produced this result              |
+| `BulkBatchId`  | `string?`                          | Shared correlation ID across all results in a bulk send |
+| `Subject`      | `string?`                          | Notification subject, populated from the payload      |
+| `Metadata`     | `Dictionary<string, object>?`      | Passthrough from `NotifyContext.Metadata` — use for correlation IDs, request IDs, or any contextual data you want back in `OnDelivery` |
 
 These are nullable — existing `OnDelivery` hooks that don't reference them continue to work with no changes.
 

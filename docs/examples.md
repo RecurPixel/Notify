@@ -10,7 +10,7 @@ Three complete setups — one per usage tier — plus a real-world production pa
 
 ---
 
-## Namespace Organization (v0.2.0)
+## Namespace Organization
 
 As of v0.2.0, the library uses a cleaner public API structure:
 
