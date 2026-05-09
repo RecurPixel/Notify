@@ -10,6 +10,8 @@ RecurPixel.Notify Dashboard is an optional observability add-on for v0.3.0+. It 
 
 **No separate service. No external storage API. No agents.** You bring the database; we bring the UI and the write path.
 
+![Dashboard main view — 31 deliveries, 100% success rate, Email and InApp channels](images/dashboard-main.png)
+
 ---
 
 ## How It Works
@@ -259,6 +261,8 @@ All endpoints are served under `/<RoutePrefix>/api/`. The same auth rules as the
 
 Returns a paged, filtered list of notification log entries ordered by `sentAt` descending.
 
+![Dashboard with Email channel filter applied — shows only smtp deliveries across welcome, order, alert, and bulk events](images/dashboard-email-filter.png)
+
 **Query parameters:**
 
 | Parameter   | Type     | Description |
@@ -287,6 +291,8 @@ GET /notify-dashboard/api/logs?channel=email&status=failed&page=1&pageSize=20
 ### `GET /<prefix>/api/logs/batch/{batchId}`
 
 Returns all log entries belonging to a single bulk send, ordered by `sentAt`.
+
+![Bulk batch expanded inline — clicking ⊕ on a bulk row shows all recipients of that BulkBatchId](images/dashboard-bulk-expand.png)
 
 ```
 GET /notify-dashboard/api/logs/batch/bulk_20260423_a3f9c
@@ -342,6 +348,26 @@ The `NotificationLog` entity is written after every send attempt. The `FromResul
 | `UsedFallback`  | `bool`     | True when this send succeeded via a fallback channel |
 | `NamedProvider` | `string?`  | Named provider used for routing (null = default provider) |
 | `SentAt`        | `DateTime` | UTC timestamp of the send attempt |
+
+---
+
+## Playground
+
+The [sample playground](https://github.com/recurpixel/RecurPixel.Notify/tree/main/samples/RecurPixel.Notify.Playground) ships a Swagger UI at `/swagger` that wires up all notification endpoints — Welcome email, Order (parallel email + inapp), Bulk order, Critical alert with fallback, and InApp-only — against a local Mailpit SMTP server and a SQLite dashboard.
+
+![Swagger UI showing all 5 playground endpoints grouped by tag — Bulk, Email, Email+InApp, Fallback, InApp](images/swagger-ui.png)
+
+Start the playground:
+
+```bash
+docker compose up -d          # start Mailpit
+dotnet run --project samples/RecurPixel.Notify.Playground
+```
+
+Then open:
+- **Dashboard:** `http://localhost:5100/notify-dashboard`
+- **Swagger:** `http://localhost:5100/swagger`
+- **Mailpit:** `http://localhost:8025`
 
 ---
 

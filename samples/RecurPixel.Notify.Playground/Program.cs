@@ -119,10 +119,11 @@ builder.Services.AddRecurPixelNotify(
             .UseChannels("email")
             .WithRetry(5, 300));
 
-        // 4. Critical alert — email first, InApp fallback if email exhausts retries.
+        // 4. Critical alert — email primary, InApp fallback if email exhausts retries.
         //    Demo: stop Mailpit to trigger the fallback path.
         orchestrator.DefineEvent("alert.critical", e => e
-            .WithFallback("email", "inapp")
+            .UseChannels("email")
+            .WithFallback("inapp")
             .WithRetry(3, 1000, exponentialBackoff: false));
 
         // 5. InApp only (no email or SMS)

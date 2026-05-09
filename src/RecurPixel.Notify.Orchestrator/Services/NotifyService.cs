@@ -75,10 +75,17 @@ internal sealed class NotifyService : INotifyService
     // ── Orchestrated single send ──────────────────────────────────────────────
 
     /// <inheritdoc/>
-    public async Task<TriggerResult> TriggerAsync(
+    public Task<TriggerResult> TriggerAsync(
         string eventName,
         NotifyContext context,
         CancellationToken ct = default)
+        => TriggerCoreAsync(eventName, context, bulkBatchId: null, ct);
+
+    private async Task<TriggerResult> TriggerCoreAsync(
+        string eventName,
+        NotifyContext context,
+        string? bulkBatchId,
+        CancellationToken ct)
     {
         var eventDef = _registry.Get(eventName)
             ?? throw new InvalidOperationException(
@@ -125,9 +132,10 @@ internal sealed class NotifyService : INotifyService
 
             var payload = context.Channels[channelName];
             var dispatchResult = await _dispatcher.DispatchAsync(channelName, ResolvePayload(payload, channelName, context.User), retryOptions, ct);
-            dispatchResult.EventName = eventName;
-            dispatchResult.Metadata  = context.Metadata;
-            dispatchResult.Subject   = payload.Subject;
+            dispatchResult.EventName    = eventName;
+            dispatchResult.Metadata     = context.Metadata;
+            dispatchResult.Subject      = payload.Subject;
+            dispatchResult.BulkBatchId  = bulkBatchId;
             channelResults.Add(dispatchResult);
             dispatchedResults.Add(dispatchResult);
         }
@@ -165,8 +173,9 @@ internal sealed class NotifyService : INotifyService
 
             if (fallbackResult is not null)
             {
-                fallbackResult.EventName = eventName;
-                fallbackResult.Metadata  = context.Metadata;
+                fallbackResult.EventName   = eventName;
+                fallbackResult.Metadata    = context.Metadata;
+                fallbackResult.BulkBatchId = bulkBatchId;
                 channelResults.Add(fallbackResult);
             }
         }
@@ -200,7 +209,7 @@ internal sealed class NotifyService : INotifyService
             await semaphore.WaitAsync(ct);
             try
             {
-                return await TriggerAsync(eventName, ctx, ct);
+                return await TriggerCoreAsync(eventName, ctx, batchId, ct);
             }
             finally
             {
@@ -209,10 +218,6 @@ internal sealed class NotifyService : INotifyService
         });
 
         var results = await Task.WhenAll(tasks);
-
-        foreach (var triggerResult in results)
-            foreach (var notifyResult in triggerResult.ChannelResults)
-                notifyResult.BulkBatchId = batchId;
 
         return new BulkTriggerResult { Results = results };
     }
