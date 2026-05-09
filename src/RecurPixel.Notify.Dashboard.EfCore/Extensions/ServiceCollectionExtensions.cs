@@ -40,9 +40,45 @@ public static class DashboardEfCoreServiceCollectionExtensions
     {
         services.AddDbContext<NotifyDashboardDbContext>(configure);
 
-        // Register the EF Core store as the INotificationLogStore implementation.
         // TryAdd: a user-supplied store registered before this call wins.
         services.TryAddScoped<INotificationLogStore, EfCoreNotificationLogStore>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers the EF Core notification log store using an existing
+    /// <typeparamref name="TContext"/> (Option B — plug into your own DbContext).
+    /// <para>
+    /// Your <typeparamref name="TContext"/> must call
+    /// <see cref="ModelBuilderExtensions.AddNotifyDashboard"/> in its
+    /// <c>OnModelCreating</c> to include the <c>NotificationLogs</c> table:
+    /// <code>
+    /// protected override void OnModelCreating(ModelBuilder builder)
+    /// {
+    ///     base.OnModelCreating(builder);
+    ///     builder.AddNotifyDashboard();
+    /// }
+    /// </code>
+    /// </para>
+    /// <para>
+    /// Register your <typeparamref name="TContext"/> via
+    /// <c>AddDbContext&lt;TContext&gt;()</c> before calling this method.
+    /// Also call <c>AddNotifyDashboard()</c> (from <c>RecurPixel.Notify.Dashboard</c>)
+    /// to enable automatic log writes after every send attempt.
+    /// </para>
+    /// </summary>
+    /// <typeparam name="TContext">
+    /// Your existing <see cref="DbContext"/> subclass that includes
+    /// <see cref="NotificationLog"/> in its model.
+    /// </typeparam>
+    /// <param name="services">The service collection.</param>
+    public static IServiceCollection AddNotifyDashboardEfCore<TContext>(
+        this IServiceCollection services)
+        where TContext : DbContext
+    {
+        // TryAdd: a user-supplied store registered before this call wins.
+        services.TryAddScoped<INotificationLogStore, EfCoreNotificationLogStore<TContext>>();
 
         return services;
     }

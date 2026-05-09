@@ -4,7 +4,7 @@ All notable changes to RecurPixel.Notify will be documented here.
 
 ---
 
-## [0.3.0] — April 2026
+## [0.3.0] — May 2026
 
 ### New Packages
 
@@ -40,9 +40,16 @@ builder.Services.AddNotifyDashboard(options =>
     options.RoutePrefix = "notify-dashboard";
     options.RequireRole = "Admin";
 });
-builder.Services.AddNotifyDashboardEfCore(
-    builder.Configuration.GetConnectionString("Default")
-);
+
+// Option A — standalone context (own connection string, own migration)
+builder.Services.AddNotifyDashboardEfCore(db =>
+    db.UseSqlite(connectionString));
+
+// Option B — plug into your existing DbContext (one DB, one migration)
+// Your DbContext must call builder.AddNotifyDashboard() in OnModelCreating.
+builder.Services.AddDbContext<AppDbContext>(db => db.UseSqlite(connectionString));
+builder.Services.AddNotifyDashboardEfCore<AppDbContext>();
+
 app.UseNotifyDashboard();
 ```
 
@@ -82,6 +89,7 @@ Auto-registration is now driven by one `IAdapterRegistrar` per adapter package r
 - `NotifyOptionsValidator` now accepts `"azurecommsms"` as a valid SMS provider
 - `NotifyOptionsValidator` now accepts `"azurecommemail"` as a valid Email provider
 - `SmsOptions.Provider` and `WhatsAppOptions.Provider` doc comments updated to list all accepted values
+- **InApp channel registration order** — `InAppRegistrar` now uses `TryAddSingleton` for the default empty options so that calling `AddInAppChannel(opts => opts.UseHandler(...))` before `AddRecurPixelNotify()` correctly preserves the user-configured handler
 
 ### No Breaking Changes
 
@@ -125,7 +133,7 @@ All existing code compiles without modification. New `NotifyResult` fields defau
 | `Viber` | Viber Business Messages | Social | ✅ | 🔲 |
 | `InApp` | Hook-based (user-defined storage) | In-App | ✅ | ✅ |
 
-**Tests:** 433 passing
+**Tests:** 442 passing
 
 ---
 

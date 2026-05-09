@@ -89,6 +89,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RecurPixel.Notify.Sms.Msg91
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RecurPixel.Notify.WhatsApp.Msg91", "src\RecurPixel.Notify.WhatsApp.Msg91\RecurPixel.Notify.WhatsApp.Msg91.csproj", "{1F5E9816-E72F-49D0-A7DD-4F3306D10CF8}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "samples", "samples", "{5D20AA90-6969-D8BD-9DCD-8634F4692FDA}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RecurPixel.Notify.Playground", "samples\RecurPixel.Notify.Playground\RecurPixel.Notify.Playground.csproj", "{188C0104-CCFE-4D5C-A6D0-E1383F269F31}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -591,6 +595,18 @@ Global
 		{1F5E9816-E72F-49D0-A7DD-4F3306D10CF8}.Release|x64.Build.0 = Release|Any CPU
 		{1F5E9816-E72F-49D0-A7DD-4F3306D10CF8}.Release|x86.ActiveCfg = Release|Any CPU
 		{1F5E9816-E72F-49D0-A7DD-4F3306D10CF8}.Release|x86.Build.0 = Release|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Debug|x64.Build.0 = Debug|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Debug|x86.Build.0 = Debug|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Release|Any CPU.Build.0 = Release|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Release|x64.ActiveCfg = Release|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Release|x64.Build.0 = Release|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Release|x86.ActiveCfg = Release|Any CPU
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -637,5 +653,6 @@ Global
 		{152181BF-3247-42C3-AF8F-FEB973513F24} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{705D1844-714F-494D-8823-3665097EAFAC} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{1F5E9816-E72F-49D0-A7DD-4F3306D10CF8} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{188C0104-CCFE-4D5C-A6D0-E1383F269F31} = {5D20AA90-6969-D8BD-9DCD-8634F4692FDA}
 	EndGlobalSection
 EndGlobal

@@ -3,16 +3,21 @@ using Microsoft.EntityFrameworkCore;
 namespace RecurPixel.Notify.Dashboard.EfCore;
 
 /// <summary>
-/// EF Core implementation of <see cref="INotificationLogStore"/>.
-/// Registered by <c>AddNotifyDashboardEfCore()</c>. Uses <see cref="NotifyDashboardDbContext"/>
-/// for Option A (standalone context) or your own DbContext for Option B.
+/// EF Core implementation of <see cref="INotificationLogStore"/> that works with any
+/// <typeparamref name="TContext"/> that has <see cref="NotificationLog"/> in its model.
+/// Apply <see cref="ModelBuilderExtensions.AddNotifyDashboard"/> in your context's
+/// <c>OnModelCreating</c> to include the required table (Option B).
 /// </summary>
-public sealed class EfCoreNotificationLogStore : INotificationLogStore
+/// <typeparam name="TContext">
+/// Any <see cref="DbContext"/> whose model includes <see cref="NotificationLog"/>.
+/// </typeparam>
+public class EfCoreNotificationLogStore<TContext> : INotificationLogStore
+    where TContext : DbContext
 {
-    private readonly NotifyDashboardDbContext _db;
+    private readonly TContext _db;
 
     /// <summary>Initialises the store with the provided DbContext.</summary>
-    public EfCoreNotificationLogStore(NotifyDashboardDbContext db)
+    public EfCoreNotificationLogStore(TContext db)
     {
         _db = db;
     }
@@ -20,7 +25,7 @@ public sealed class EfCoreNotificationLogStore : INotificationLogStore
     /// <inheritdoc/>
     public async Task AddAsync(NotificationLog log, CancellationToken ct = default)
     {
-        _db.NotificationLogs.Add(log);
+        _db.Set<NotificationLog>().Add(log);
         await _db.SaveChangesAsync(ct);
     }
 
@@ -32,7 +37,7 @@ public sealed class EfCoreNotificationLogStore : INotificationLogStore
         var pageSize = Math.Clamp(query.PageSize, 1, 500);
         var page     = Math.Max(query.Page, 1);
 
-        var q = _db.NotificationLogs.AsNoTracking().AsQueryable();
+        var q = _db.Set<NotificationLog>().AsNoTracking().AsQueryable();
 
         if (!string.IsNullOrEmpty(query.Channel))
             q = q.Where(l => l.Channel == query.Channel);
@@ -61,13 +66,11 @@ public sealed class EfCoreNotificationLogStore : INotificationLogStore
         if (query.IsBulk.HasValue)
             q = q.Where(l => l.IsBulk == query.IsBulk.Value);
 
-        var results = await q
+        return await q
             .OrderByDescending(l => l.SentAt)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(ct);
-
-        return results;
     }
 
     /// <inheritdoc/>
@@ -75,7 +78,7 @@ public sealed class EfCoreNotificationLogStore : INotificationLogStore
         string bulkBatchId,
         CancellationToken ct = default)
     {
-        return await _db.NotificationLogs
+        return await _db.Set<NotificationLog>()
             .AsNoTracking()
             .Where(l => l.BulkBatchId == bulkBatchId)
             .OrderBy(l => l.SentAt)
@@ -85,10 +88,10 @@ public sealed class EfCoreNotificationLogStore : INotificationLogStore
     /// <inheritdoc/>
     public async Task<NotificationLogStats> GetTodayStatsAsync(CancellationToken ct = default)
     {
-        var todayUtc = DateTime.UtcNow.Date;
+        var todayUtc    = DateTime.UtcNow.Date;
         var tomorrowUtc = todayUtc.AddDays(1);
 
-        var logs = await _db.NotificationLogs
+        var logs = await _db.Set<NotificationLog>()
             .AsNoTracking()
             .Where(l => l.SentAt >= todayUtc && l.SentAt < tomorrowUtc)
             .Select(l => new { l.Success, l.Channel })
@@ -102,4 +105,16 @@ public sealed class EfCoreNotificationLogStore : INotificationLogStore
             ActiveChannelCount = logs.Select(l => l.Channel).Distinct().Count()
         };
     }
+}
+
+/// <summary>
+/// EF Core implementation of <see cref="INotificationLogStore"/> backed by
+/// <see cref="NotifyDashboardDbContext"/> (Option A — standalone context).
+/// Registered automatically by
+/// <c>AddNotifyDashboardEfCore(Action&lt;DbContextOptionsBuilder&gt;)</c>.
+/// </summary>
+public sealed class EfCoreNotificationLogStore : EfCoreNotificationLogStore<NotifyDashboardDbContext>
+{
+    /// <summary>Initialises the store with the provided standalone dashboard context.</summary>
+    public EfCoreNotificationLogStore(NotifyDashboardDbContext db) : base(db) { }
 }

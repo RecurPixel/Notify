@@ -92,10 +92,14 @@ builder.Services.AddNotifyDashboard(options =>
     options.PageSize     = 50;
 });
 
-// If using the built-in EF Core store
-builder.Services.AddNotifyDashboardEfCore(
-    builder.Configuration.GetConnectionString("Default")
-);
+// Option A — standalone context (own connection string, own migration)
+builder.Services.AddNotifyDashboardEfCore(db =>
+    db.UseSqlite(connectionString));
+
+// Option B — plug into your existing DbContext (v0.3.1+)
+// Your DbContext must call builder.AddNotifyDashboard() in OnModelCreating.
+builder.Services.AddDbContext<AppDbContext>(db => db.UseSqlite(connectionString));
+builder.Services.AddNotifyDashboardEfCore<AppDbContext>();
 
 // Middleware
 app.UseNotifyDashboard();
@@ -320,4 +324,4 @@ To opt into dashboard logging:
 
 ---
 
-*RecurPixel.Notify — Roadmap. April 2026.*
+*RecurPixel.Notify — Roadmap. May 2026.*

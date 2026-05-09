@@ -309,4 +309,21 @@ var channel = sp.GetRequiredKeyedService<INotificationChannel>($"{channelName}:{
 
 ---
 
-*RecurPixel.Notify — Core philosophy and contracts. Updated: April 2026.*
+---
+
+## Assembly loading and DI footprint
+
+At startup, `EnsureAdapterAssembliesLoaded()` loads all `RecurPixel.Notify.*.dll` files found in the application base directory into the AppDomain so that adapter registrars can be discovered via reflection. This is a scanning mechanism — not a feature.
+
+The accurate claim is about **DI footprint**:
+- Only adapters where `IsConfigured(options)` returns `true` are registered in DI
+- Unconfigured adapters contribute zero services, zero HTTP clients, zero SDK clients to the container
+- No adapter instances are ever created until the first `TriggerAsync` call that routes to them
+
+**What to say in docs:** "Config-filtered registration — only adapters whose credentials are present get registered in DI; unconfigured providers have zero DI footprint."
+
+**What NOT to say:** "Only installed packages are loaded into memory." That is false — all DLLs present in the output directory are loaded for scanning. The correct boundary is the DI container, not AppDomain memory.
+
+---
+
+*RecurPixel.Notify — Core philosophy and contracts. Updated: May 2026.*

@@ -468,7 +468,12 @@ Standard adapter rules apply:
 - ✅ All `Add{X}Channel()` explicit methods delegate to their registrar
 - ✅ Twilio channel tests updated for `IOptionsMonitor` constructor change
 - ✅ `AdapterRegistrarTests.cs` — 9 test cases covering all bug fixes
-- ✅ `dotnet test` — all green (433 passed)
+- ✅ `InAppRegistrar` — use `TryAddSingleton` so `AddInAppChannel()` before `AddRecurPixelNotify()` preserves user-configured handler
+- ✅ `EfCoreNotificationLogStore<TContext>` — generic base store using `_db.Set<NotificationLog>()` for Option B (any `DbContext`)
+- ✅ `EfCoreNotificationLogStore` — sealed non-generic subclass for Option A backward-compat
+- ✅ `AddNotifyDashboardEfCore<TContext>()` — generic DI extension for Option B
+- ✅ `EfCoreOptionBTests` — 9 tests covering Option B paths + Option A regression
+- ✅ `dotnet test` — all green (442 passed)
 
 ---
 
@@ -606,4 +611,4 @@ Community adapter requirements: extends `NotificationChannelBase`, full unit tes
 
 ---
 
-*RecurPixel.Notify — Build Tracker. Updated: April 2026.*
+*RecurPixel.Notify — Build Tracker. Updated: May 2026.*
