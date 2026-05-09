@@ -313,7 +313,7 @@ InApp has no config section — it is wired entirely in code. Register the handl
 builder.Services.AddInAppChannel(opts =>
     opts.UseHandler<IApplicationDbContext>(async (notification, db) =>
     {
-        await db.InAppNotifications.AddAsync(new InAppNotification
+        await db.AppNotifications.AddAsync(new AppNotification
         {
             UserId = notification.UserId,
             Title  = notification.Subject,

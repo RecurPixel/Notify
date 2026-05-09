@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace RecurPixel.Notify;
 
 /// <summary>
-/// A strongly-typed in-app notification passed to the <c>OnDeliver</c> handler.
+/// A strongly-typed in-app notification passed to the <c>UseHandler</c> callback.
 /// Mapped from <see cref="NotificationPayload"/> by <c>InAppChannel</c> before invoking the handler.
 /// </summary>
 public sealed class InAppNotification

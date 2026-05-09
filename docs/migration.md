@@ -12,7 +12,7 @@ nav_order: 9
 
 **No breaking changes.** All v0.2.0 code compiles and runs without modification.
 
-v0.3.0 adds four new packages and three new fields on `NotifyResult`. Opt in to what you want.
+v0.3.0 adds four new packages and four new fields on `NotifyResult`. Opt in to what you want.
 
 ### What's new (opt-in)
 
