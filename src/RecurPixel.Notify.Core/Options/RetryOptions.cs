@@ -24,4 +24,12 @@ public class RetryOptions
     /// Default: true
     /// </summary>
     public bool ExponentialBackoff { get; set; } = true;
+
+    /// <summary>
+    /// Upper bound in milliseconds for any inline retry delay (exponential backoff or <c>Retry-After</c>).
+    /// If a provider returns a <see cref="NotifyResult.RetryAfter"/> exceeding this cap, inline retries
+    /// stop immediately so callers (such as background outboxes) can reschedule durably.
+    /// Default: 30000 (30 seconds).
+    /// </summary>
+    public int MaxDelayMs { get; set; } = 30_000;
 }

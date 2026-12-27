@@ -1,0 +1,9 @@
+<Project>
+
+  <PropertyGroup>
+    <EnablePackageValidation Condition="'$(EnablePackageValidation)' == ''">true</EnablePackageValidation>
+    <HasBaselinePackage Condition="'$(HasBaselinePackage)' == ''">true</HasBaselinePackage>
+    <PackageValidationBaselineVersion Condition="'$(EnableBaselineValidation)' == 'true' and '$(EnablePackageValidation)' == 'true' and '$(HasBaselinePackage)' == 'true'">0.3.0</PackageValidationBaselineVersion>
+  </PropertyGroup>
+
+</Project>

@@ -52,6 +52,12 @@
     <ProjectReference Include="..\..\src\RecurPixel.Notify.Sms.Msg91\RecurPixel.Notify.Sms.Msg91.csproj" />
     <ProjectReference Include="..\..\src\RecurPixel.Notify.WhatsApp.Msg91\RecurPixel.Notify.WhatsApp.Msg91.csproj" />
     <ProjectReference Include="..\..\src\RecurPixel.Notify.Dashboard.EfCore\RecurPixel.Notify.Dashboard.EfCore.csproj" />
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.Webhook\RecurPixel.Notify.Webhook.csproj" />
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.OpenTelemetry\RecurPixel.Notify.OpenTelemetry.csproj" />
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.GoogleChat\RecurPixel.Notify.GoogleChat.csproj" />
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.PagerDuty\RecurPixel.Notify.PagerDuty.csproj" />
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.Ntfy\RecurPixel.Notify.Ntfy.csproj" />
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.Pushover\RecurPixel.Notify.Pushover.csproj" />
   </ItemGroup>
 
   <ItemGroup>

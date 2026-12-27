@@ -26,7 +26,7 @@ public abstract class NotificationChannelBase : INotificationChannel
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        var semaphore = new SemaphoreSlim(BulkConcurrencyLimit);
+        using var semaphore = new SemaphoreSlim(BulkConcurrencyLimit);
 
         var tasks = payloads.Select(async payload =>
         {
@@ -34,7 +34,8 @@ public abstract class NotificationChannelBase : INotificationChannel
             try
             {
                 var result = await SendAsync(payload, ct);
-                result.Recipient = payload.To;
+                if (result.Recipient is null)
+                    result.Recipient = payload.To;
                 return result;
             }
             finally

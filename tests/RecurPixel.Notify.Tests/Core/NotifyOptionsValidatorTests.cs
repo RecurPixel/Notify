@@ -120,4 +120,54 @@ public class NotifyOptionsValidatorTests
 
         Assert.Contains("Twilio:AccountSid", ex.Message);
     }
+
+    // ── Dynamic-only & single-provider validation ─────────────────────────────
+
+    [Fact]
+    public void Validate_AllowsDynamicOnlySingleProviderOptions_WithEmptyStaticCredentials()
+    {
+        var options = new NotifyOptions
+        {
+            Slack      = new SlackOptions      { AllowDynamicOverrides = true },
+            Discord    = new DiscordOptions    { AllowDynamicOverrides = true },
+            Teams      = new TeamsOptions      { AllowDynamicOverrides = true },
+            Telegram   = new TelegramOptions   { AllowDynamicOverrides = true },
+            Webhook    = new WebhookOptions    { AllowDynamicOverrides = true },
+            GoogleChat = new GoogleChatOptions { AllowDynamicOverrides = true },
+            PagerDuty  = new PagerDutyOptions  { AllowDynamicOverrides = true },
+            Ntfy       = new NtfyOptions       { AllowDynamicOverrides = true },
+            Pushover   = new PushoverOptions   { AllowDynamicOverrides = true }
+        };
+
+        var ex = Record.Exception(() => NotifyOptionsValidator.Validate(options));
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public void Validate_Throws_WhenPagerDutyRegion_IsInvalid()
+    {
+        var options = new NotifyOptions
+        {
+            PagerDuty = new PagerDutyOptions { Region = "ap", AllowDynamicOverrides = true }
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            NotifyOptionsValidator.Validate(options));
+
+        Assert.Contains("PagerDuty:Region", ex.Message);
+    }
+
+    [Fact]
+    public void Validate_Throws_WhenPushoverPriority_IsOutOfRange()
+    {
+        var options = new NotifyOptions
+        {
+            Pushover = new PushoverOptions { Priority = 5, AllowDynamicOverrides = true }
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            NotifyOptionsValidator.Validate(options));
+
+        Assert.Contains("Pushover:Priority", ex.Message);
+    }
 }

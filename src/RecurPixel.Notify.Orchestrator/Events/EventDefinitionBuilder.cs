@@ -60,6 +60,25 @@ public sealed class EventDefinitionBuilder
     }
 
     /// <summary>
+    /// Overrides global retry settings for this event only, including an explicit maximum inline delay cap.
+    /// </summary>
+    /// <param name="maxAttempts">Maximum delivery attempts including the first.</param>
+    /// <param name="delayMs">Base delay between attempts in milliseconds.</param>
+    /// <param name="exponentialBackoff">Whether to double the delay on each subsequent attempt.</param>
+    /// <param name="maxDelayMs">Upper bound in milliseconds for inline backoff and <c>Retry-After</c> delays.</param>
+    public EventDefinitionBuilder WithRetry(int maxAttempts, int delayMs, bool exponentialBackoff, int maxDelayMs)
+    {
+        _retry = new RetryOptions
+        {
+            MaxAttempts = maxAttempts,
+            DelayMs = delayMs,
+            ExponentialBackoff = exponentialBackoff,
+            MaxDelayMs = maxDelayMs
+        };
+        return this;
+    }
+
+    /// <summary>
     /// Defines a cross-channel fallback chain. If the primary channel fails after all retries,
     /// channels in this list are tried in order until one succeeds.
     /// This is cross-channel fallback — for within-channel provider fallback see EmailOptions.Fallback.

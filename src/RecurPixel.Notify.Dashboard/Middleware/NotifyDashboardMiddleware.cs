@@ -48,7 +48,8 @@ public sealed class NotifyDashboardMiddleware
         _next    = next;
         _options = options;
         _logger  = logger;
-        _prefix  = "/" + options.RoutePrefix.Trim('/');
+        var trimmed = options.RoutePrefix.Trim('/');
+        _prefix  = string.IsNullOrEmpty(trimmed) ? string.Empty : "/" + trimmed;
         _apiBase = _prefix + "/api";
         _html    = BuildHtml(options, _apiBase);
     }
@@ -58,8 +59,22 @@ public sealed class NotifyDashboardMiddleware
     {
         var path = context.Request.Path.Value ?? string.Empty;
 
-        if (!path.Equals(_prefix, StringComparison.OrdinalIgnoreCase) &&
-            !path.StartsWith(_prefix + "/", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrEmpty(_prefix))
+        {
+            var isRootMatch =
+                string.IsNullOrEmpty(path) ||
+                path.Equals("/", StringComparison.Ordinal) ||
+                path.Equals("/index.html", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+
+            if (!isRootMatch)
+            {
+                await _next(context);
+                return;
+            }
+        }
+        else if (!path.Equals(_prefix, StringComparison.OrdinalIgnoreCase) &&
+                 !path.StartsWith(_prefix + "/", StringComparison.OrdinalIgnoreCase))
         {
             await _next(context);
             return;
@@ -67,10 +82,17 @@ public sealed class NotifyDashboardMiddleware
 
         if (!await IsAuthorizedAsync(context))
         {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await context.Response.WriteAsync("Unauthorized");
+            var isAuthenticated = context.User.Identity?.IsAuthenticated == true;
+            context.Response.StatusCode = isAuthenticated
+                ? StatusCodes.Status403Forbidden
+                : StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync(isAuthenticated ? "Forbidden" : "Unauthorized");
             return;
         }
+
+        context.Response.Headers["Cache-Control"] = "no-store";
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers["X-Frame-Options"] = "DENY";
 
         var relative = path.Substring(_prefix.Length).TrimStart('/');
 
@@ -215,13 +237,24 @@ public sealed class NotifyDashboardMiddleware
 
     // ── HTML builder ──────────────────────────────────────────────────────────
 
+    private static readonly System.Text.RegularExpressions.Regex PlaceholderRegex = new(
+        "PAGE_TITLE|API_BASE|PAGE_SIZE",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private static string BuildHtml(DashboardOptions options, string apiBase)
     {
         var raw = ReadEmbeddedHtml();
-        return raw
-            .Replace("PAGE_TITLE", System.Net.WebUtility.HtmlEncode(options.PageTitle))
-            .Replace("API_BASE",   apiBase)
-            .Replace("PAGE_SIZE",  options.PageSize.ToString());
+        var escapedTitle = System.Net.WebUtility.HtmlEncode(options.PageTitle);
+        var escapedApiBase = System.Text.Encodings.Web.JavaScriptEncoder.Default.Encode(apiBase);
+        var pageSize = options.PageSize.ToString();
+
+        return PlaceholderRegex.Replace(raw, match => match.Value switch
+        {
+            "PAGE_TITLE" => escapedTitle,
+            "API_BASE"   => escapedApiBase,
+            "PAGE_SIZE"  => pageSize,
+            _            => match.Value
+        });
     }
 
     private static string? _cachedRawHtml;

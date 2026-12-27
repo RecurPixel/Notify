@@ -202,11 +202,11 @@ await notify.Telegram.SendAsync(new NotificationPayload
     Body = "Server CPU usage above 90% for 5 minutes."
 });
 
-// Override ChatId per message via Metadata
+// Override ChatId per message via To
 await notify.Telegram.SendAsync(new NotificationPayload
 {
-    Body     = "DM to a specific user",
-    Metadata = new() { ["chat_id"] = "987654321" }
+    To   = "987654321",
+    Body = "DM to a specific user"
 });
 ```
 
@@ -234,8 +234,7 @@ await notify.Facebook.SendAsync(new NotificationPayload
 
 ```json
 "Line": {
-  "ChannelAccessToken": "xxxxxxxxxx",
-  "ChannelSecret": "xxxxxxxxxx"
+  "ChannelAccessToken": "xxxxxxxxxx"
 }
 ```
 
@@ -299,6 +298,146 @@ await notify.RocketChat.SendAsync(new NotificationPayload
 {
     Subject = "CI Pipeline",
     Body    = "Build #847 passed. Ready for QA review."
+});
+```
+
+---
+
+## Google Chat
+
+```json
+"GoogleChat": {
+  "WebhookUrl": "https://chat.googleapis.com/v1/spaces/AAA/messages?key=...&token=..."
+}
+```
+
+```csharp
+await notify.TriggerAsync("ops.alert", new NotifyContext
+{
+    Channels = new()
+    {
+        ["googlechat"] = new() { Subject = "Deploy", Body = "v0.4.0 deployed cleanly." }
+    }
+});
+```
+
+---
+
+## Webhook
+
+```json
+"Webhook": {
+  "Url": "https://hooks.example.com/events",
+  "SigningSecret": "whsec_..."
+}
+```
+
+```csharp
+await notify.TriggerAsync("invoice.paid", new NotifyContext
+{
+    Channels = new()
+    {
+        ["webhook"] = new() { Body = "{\"event\":\"invoice.paid\",\"id\":\"inv_123\"}" }
+    }
+});
+```
+
+---
+
+## PagerDuty
+
+```json
+"PagerDuty": {
+  "RoutingKey": "32-char-integration-key",
+  "Region": "us"
+}
+```
+
+```csharp
+await notify.TriggerAsync("db.down", new NotifyContext
+{
+    Channels = new()
+    {
+        ["pagerduty"] = new() { Subject = "Primary DB unreachable", Body = "Connection timed out after 10s" }
+    },
+    ChannelOverrides = new()
+    {
+        ["pagerduty"] = new()
+        {
+            Properties = new()
+            {
+                ["dedup_key"] = "db-primary-outage-1",
+                ["severity"]  = "critical"
+            }
+        }
+    }
+});
+```
+
+---
+
+## ntfy
+
+```json
+"Ntfy": {
+  "BaseUrl": "https://ntfy.sh",
+  "Topic": "ops-alerts"
+}
+```
+
+```csharp
+await notify.TriggerAsync("backup.finished", new NotifyContext
+{
+    Channels = new()
+    {
+        ["ntfy"] = new() { Subject = "Backup OK", Body = "Nightly database snapshot completed." }
+    }
+});
+```
+
+---
+
+## Pushover
+
+```json
+"Pushover": {
+  "Token": "a-app-token",
+  "UserKey": "u-user-key"
+}
+```
+
+```csharp
+await notify.TriggerAsync("disk.full", new NotifyContext
+{
+    Channels = new()
+    {
+        ["pushover"] = new() { Subject = "Disk 95%", Body = "/var/lib/postgres is nearly full." }
+    }
+});
+```
+
+---
+
+## Dynamic Channel Overrides
+
+Route to per-tenant or per-call destinations without storing static credentials in `appsettings.json` (register with parameterless `AddSlackChannel()` / `AddWebhookChannel()` or set `AllowDynamicOverrides = true`):
+
+```csharp
+await notify.TriggerAsync("alert.fired", new NotifyContext
+{
+    Channels = new()
+    {
+        ["webhook"] = new() { Body = "{\"alert\":\"high_latency\"}" }
+    },
+    ChannelOverrides = new()
+    {
+        ["webhook"] = new NotificationChannelOverride
+        {
+            Destination = tenant.WebhookUrl,
+            Credential  = tenant.SigningSecret,
+            Properties  = new() { ["delivery_id"] = deliveryId }
+        }
+    }
 });
 ```
 

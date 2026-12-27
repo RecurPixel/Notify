@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,13 +8,14 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Diagnostics;
 
 namespace RecurPixel.Notify;
 
 /// <summary>
 /// Resolves the correct channel adapter for a given payload and dispatches the send.
-/// Handles named-provider routing, within-channel fallback, retry with exponential backoff,
-/// and the delivery hook.
+/// Handles named-provider routing, within-channel fallback, structured retry with exponential backoff,
+/// dynamic channel overrides, and native OpenTelemetry instrumentation.
 /// Multi-provider resolution order:
 ///   1. Metadata["provider"] → named routing → NamedProviderDefinition.Type
 ///   2. Default Channel.Provider
@@ -37,34 +39,52 @@ internal sealed class ChannelDispatcher
 
     /// <summary>
     /// Dispatches a single payload to the correct provider adapter for the given channel.
-    /// Retries on failure according to <paramref name="retryOptions"/>. When null, a single
-    /// attempt is made with no retry. Returns a failed <see cref="NotifyResult"/> on exception
-    /// — never throws.
+    /// Retries on failure according to <paramref name="retryOptions"/> and structured
+    /// <see cref="FailureKind"/> classification. When <paramref name="retryOptions"/> is null,
+    /// a single attempt is made with no retry. Returns a failed <see cref="NotifyResult"/> on
+    /// runtime exception — never throws except on startup/config lookup errors.
     /// </summary>
     public async Task<NotifyResult> DispatchAsync(
         string channelName,
         NotificationPayload payload,
         RetryOptions? retryOptions,
-        CancellationToken ct)
+        CancellationToken ct,
+        NotificationChannelOverride? channelOverride = null,
+        string? eventName = null,
+        string? bulkBatchId = null,
+        bool usedFallback = false)
     {
+        var (primaryKey, fallbackKey, namedProviderName) = ResolveKeys(channelName, payload);
+
+        _logger.LogDebug(
+            "Dispatching channel={Channel} provider={ProviderKey} named={Named} dynamic={Dynamic}",
+            channelName, primaryKey, namedProviderName ?? "(default)", channelOverride is not null);
+
+        var adapter = ResolveAdapter(primaryKey, channelName);
+
+        using var activity = NotifyTelemetry.StartDeliveryActivity(channelName, eventName, payload.To);
+        var startTimestamp = Stopwatch.GetTimestamp();
+        NotifyResult? finalResult = null;
+
         try
         {
-            var (primaryKey, fallbackKey, namedProviderName) = ResolveKeys(channelName, payload);
-
-            _logger.LogDebug(
-                "Dispatching channel={Channel} provider={ProviderKey} named={Named}",
-                channelName, primaryKey, namedProviderName ?? "(default)");
-
-            var adapter = ResolveAdapter(primaryKey, channelName);
-            var result = await SendWithRetryAsync(adapter, payload, retryOptions, ct);
+            var result = await SendWithRetryAsync(adapter, channelName, payload, channelOverride, retryOptions, ct);
 
             result.Channel = channelName;
             result.NamedProvider = namedProviderName;
+            if (bulkBatchId is not null)
+                result.BulkBatchId = bulkBatchId;
+            if (usedFallback)
+                result.UsedFallback = true;
 
-            if (result.Success)
+            if (result.Success || ct.IsCancellationRequested)
+            {
+                finalResult = result;
                 return result;
+            }
 
-            // Primary failed after all retries — try within-channel fallback provider (single attempt, no retry)
+            // Primary failed after retries (or short-circuited on Terminal/InvalidPayload) —
+            // try within-channel fallback provider (single attempt, no retry).
             if (fallbackKey is not null)
             {
                 _logger.LogDebug(
@@ -72,32 +92,46 @@ internal sealed class ChannelDispatcher
                     channelName, fallbackKey);
 
                 var fallbackAdapter = ResolveAdapter(fallbackKey, channelName);
-                var fallbackResult = await SendAsync(fallbackAdapter, payload, ct);
+                var fallbackResult = await SendAsync(fallbackAdapter, channelName, payload, channelOverride, ct);
 
                 fallbackResult.Channel = channelName;
                 fallbackResult.NamedProvider = namedProviderName;
                 fallbackResult.UsedFallback = true;
+                if (bulkBatchId is not null)
+                    fallbackResult.BulkBatchId = bulkBatchId;
 
+                finalResult = fallbackResult;
                 return fallbackResult;
             }
 
+            finalResult = result;
             return result;
         }
         catch (InvalidOperationException)
         {
-            // Re-throw config errors — these are loud failures by design
+            // Re-throw DI/config resolution errors from ResolveAdapter on fallback — loud failures by design
             throw;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Unhandled exception dispatching channel={Channel}", channelName);
-            return new NotifyResult
+            finalResult = new NotifyResult
             {
                 Success = false,
                 Channel = channelName,
+                FailureKind = FailureKind.Unknown,
                 Error = ex.Message,
                 SentAt = DateTime.UtcNow
             };
+            return finalResult;
+        }
+        finally
+        {
+            if (finalResult is not null)
+            {
+                var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                NotifyTelemetry.RecordDelivery(activity, finalResult, elapsedMs);
+            }
         }
     }
 
@@ -105,43 +139,113 @@ internal sealed class ChannelDispatcher
 
     /// <summary>
     /// Sends a payload to the given adapter, retrying on failure according to
-    /// <paramref name="retryOptions"/>. When <paramref name="retryOptions"/> is null,
-    /// a single attempt is made with no retry.
-    /// Exponential backoff: attempt 1 waits DelayMs, attempt 2 waits DelayMs×2,
-    /// attempt 3 waits DelayMs×4, and so on.
+    /// <paramref name="retryOptions"/> and <see cref="NotifyResult.FailureKind"/>.
+    /// Retries <see cref="FailureKind.Transient"/>, <see cref="FailureKind.RateLimited"/>
+    /// (clamped to <see cref="RetryOptions.MaxDelayMs"/>), and <see cref="FailureKind.Unknown"/>/null.
+    /// Short-circuits immediately on <see cref="FailureKind.Terminal"/>,
+    /// <see cref="FailureKind.InvalidPayload"/>, or caller cancellation.
     /// </summary>
     private async Task<NotifyResult> SendWithRetryAsync(
         INotificationChannel adapter,
+        string channelName,
         NotificationPayload payload,
+        NotificationChannelOverride? channelOverride,
         RetryOptions? retryOptions,
         CancellationToken ct)
     {
-        var maxAttempts = retryOptions?.MaxAttempts ?? 1;
-        var delayMs = retryOptions?.DelayMs ?? 500;
+        var maxAttempts = Math.Max(1, retryOptions?.MaxAttempts ?? 1);
+        var delayMs = Math.Max(0, retryOptions?.DelayMs ?? 500);
         var exponential = retryOptions?.ExponentialBackoff ?? true;
+        var maxDelayMs = Math.Max(0, retryOptions?.MaxDelayMs ?? 30_000);
+
+        // For webhook retries without a caller-supplied delivery_id, mint one stable ID
+        // before the retry loop so every attempt sends the same idempotency header.
+        if (maxAttempts > 1 &&
+            string.Equals(channelName, "webhook", StringComparison.OrdinalIgnoreCase))
+        {
+            (payload, channelOverride) = EnsureStableWebhookDeliveryId(payload, channelOverride);
+        }
 
         NotifyResult lastResult = null!;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            lastResult = await SendAsync(adapter, payload, ct);
+            if (ct.IsCancellationRequested)
+            {
+                return lastResult ?? new NotifyResult
+                {
+                    Success = false,
+                    Channel = channelName,
+                    Provider = adapter.ChannelName,
+                    FailureKind = FailureKind.Unknown,
+                    Error = "The notification send was canceled.",
+                    SentAt = DateTime.UtcNow
+                };
+            }
 
-            if (lastResult.Success)
+            lastResult = await SendAsync(adapter, channelName, payload, channelOverride, ct);
+
+            if (lastResult.Success || ct.IsCancellationRequested)
                 return lastResult;
+
+            // Short-circuit retries immediately on Terminal or InvalidPayload failures.
+            if (lastResult.FailureKind is FailureKind.Terminal or FailureKind.InvalidPayload)
+            {
+                _logger.LogDebug(
+                    "Short-circuiting retries for channel={Channel} due to FailureKind={FailureKind} (status={StatusCode}).",
+                    channelName, lastResult.FailureKind, lastResult.StatusCode);
+                return lastResult;
+            }
 
             if (attempt < maxAttempts)
             {
-                // Delay doubles each attempt when exponential backoff is enabled.
-                // Attempt 1 → DelayMs, attempt 2 → DelayMs×2, attempt 3 → DelayMs×4, …
-                var waitMs = exponential
-                    ? delayMs * (int)Math.Pow(2, attempt - 1)
-                    : delayMs;
+                TimeSpan waitDelay;
+
+                if (lastResult.FailureKind == FailureKind.RateLimited && lastResult.RetryAfter.HasValue)
+                {
+                    var retryAfter = lastResult.RetryAfter.Value;
+                    if (retryAfter < TimeSpan.Zero)
+                        retryAfter = TimeSpan.Zero;
+
+                    // If Retry-After exceeds the inline cap (or int.MaxValue ms for Task.Delay),
+                    // return immediately with RetryAfter preserved so outbox callers can reschedule durably.
+                    var effectiveMaxMs = maxDelayMs > 0 ? (double)maxDelayMs : int.MaxValue;
+                    if (retryAfter.TotalMilliseconds > effectiveMaxMs)
+                    {
+                        _logger.LogDebug(
+                            "Short-circuiting inline retry for channel={Channel}: RetryAfter={RetryAfterMs}ms exceeds MaxDelayMs={MaxDelayMs}ms.",
+                            channelName, (long)Math.Min(retryAfter.TotalMilliseconds, long.MaxValue), maxDelayMs);
+                        return lastResult;
+                    }
+
+                    waitDelay = retryAfter;
+                }
+                else
+                {
+                    var factor = exponential ? Math.Pow(2, Math.Min(attempt - 1, 30)) : 1.0;
+                    var rawMs = delayMs * factor;
+                    var capMs = maxDelayMs > 0 ? (double)maxDelayMs : int.MaxValue;
+                    var clampedMs = Math.Min(rawMs, capMs);
+                    waitDelay = TimeSpan.FromMilliseconds(Math.Max(0, clampedMs));
+                }
+
+                NotifyTelemetry.RecordRetry(channelName, lastResult.FailureKind);
 
                 _logger.LogDebug(
-                    "Attempt {Attempt}/{MaxAttempts} failed for channel={Channel}. Retrying in {DelayMs}ms.",
-                    attempt, maxAttempts, adapter.ChannelName, waitMs);
+                    "Attempt {Attempt}/{MaxAttempts} failed for channel={Channel} (FailureKind={FailureKind}). Retrying in {DelayMs}ms.",
+                    attempt, maxAttempts, channelName, lastResult.FailureKind ?? FailureKind.Unknown, (long)Math.Min(waitDelay.TotalMilliseconds, long.MaxValue));
 
-                await Task.Delay(waitMs, ct);
+                if (waitDelay > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.Delay(waitDelay, ct);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return lastResult;
+                    }
+                }
             }
         }
 
@@ -185,7 +289,7 @@ internal sealed class ChannelDispatcher
                     $"No provider configured for channel '{channelName}'. " +
                     $"Set Notify:{Capitalize(channelName)}:Provider in your configuration or use Metadata[\"provider\"].");
 
-            // Single-implementation channels (Slack, Discord, Telegram, etc.)
+            // Single-implementation channels (Slack, Discord, Telegram, Webhook, etc.)
             // Always resolves to "{channel}:default"
             return ($"{channelName}:default", null, null);
         }
@@ -205,12 +309,13 @@ internal sealed class ChannelDispatcher
             // Single-implementation channels — no provider selection, no fallback, no named routing.
             // ResolveKeys falls through to "{channel}:default" key.
             "slack" or "discord" or "teams" or "telegram" or "facebook" or
-            "line" or "viber" or "mattermost" or "rocketchat" or "inapp"
+            "line" or "viber" or "mattermost" or "rocketchat" or "inapp" or
+            "webhook" or "googlechat" or "pagerduty" or "ntfy" or "pushover"
                 => (null, null, null, false),
 
             _ => throw new InvalidOperationException(
                 $"Unknown channel '{channelName}'. " +
-                $"Ensure UseChannels() uses logical channel names (e.g. \"email\", \"sms\", \"slack\").")
+                $"Ensure UseChannels() uses logical channel names (e.g. \"email\", \"sms\", \"slack\", \"webhook\").")
         };
 
     private INotificationChannel ResolveAdapter(string key, string channelName)
@@ -221,15 +326,53 @@ internal sealed class ChannelDispatcher
                 $"No adapter registered for key '{key}'. Possible causes:\n" +
                 $"  1. The NuGet package for this provider is not installed.\n" +
                 $"  2. Called AddNotifyOptions() alone — use AddRecurPixelNotify(options, orchestrator) instead.\n" +
-                $"  3. Register explicitly: services.Add{Capitalize(channelName)}Channel(...) before AddRecurPixelNotifyOrchestrator().");
+                $"  3. Register explicitly: services.Add{FormatChannelRegistrationName(channelName)}Channel(...) before AddRecurPixelNotifyOrchestrator().");
         return adapter;
     }
 
     private static async Task<NotifyResult> SendAsync(
         INotificationChannel adapter,
+        string channelName,
         NotificationPayload payload,
+        NotificationChannelOverride? channelOverride,
         CancellationToken ct)
     {
+        if (channelOverride is not null)
+        {
+            if (adapter is not IDynamicNotificationChannel dynamicAdapter)
+            {
+                // Fail closed — never silently route an overridden call to static/default credentials.
+                return new NotifyResult
+                {
+                    Success = false,
+                    Channel = channelName,
+                    Provider = adapter.ChannelName,
+                    FailureKind = FailureKind.InvalidPayload,
+                    Error = $"Channel '{channelName}' does not support dynamic channel overrides.",
+                    SentAt = DateTime.UtcNow
+                };
+            }
+
+            try
+            {
+                return await dynamicAdapter.SendAsync(payload, channelOverride, ct);
+            }
+            catch (Exception ex)
+            {
+                return new NotifyResult
+                {
+                    Success = false,
+                    Channel = channelName,
+                    Provider = adapter.ChannelName,
+                    FailureKind = ex is OperationCanceledException && ct.IsCancellationRequested
+                        ? FailureKind.Unknown
+                        : FailureKind.Transient,
+                    Error = ex.Message,
+                    SentAt = DateTime.UtcNow
+                };
+            }
+        }
+
         try
         {
             return await adapter.SendAsync(payload, ct);
@@ -239,14 +382,88 @@ internal sealed class ChannelDispatcher
             return new NotifyResult
             {
                 Success = false,
-                Channel = adapter.ChannelName,
+                Channel = channelName,
                 Provider = adapter.ChannelName,
+                FailureKind = ex is OperationCanceledException && ct.IsCancellationRequested
+                    ? FailureKind.Unknown
+                    : FailureKind.Transient,
                 Error = ex.Message,
                 SentAt = DateTime.UtcNow
             };
         }
     }
 
+    private static (NotificationPayload payload, NotificationChannelOverride? channelOverride)
+        EnsureStableWebhookDeliveryId(
+            NotificationPayload payload,
+            NotificationChannelOverride? channelOverride)
+    {
+        if (channelOverride?.Properties is not null)
+        {
+            foreach (var kvp in channelOverride.Properties)
+            {
+                if (string.Equals(kvp.Key, "delivery_id", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(kvp.Value))
+                {
+                    return (payload, channelOverride);
+                }
+            }
+        }
+
+        if (payload.Metadata is not null &&
+            payload.Metadata.TryGetValue("delivery_id", out var existingMeta) &&
+            existingMeta is string existingStr &&
+            !string.IsNullOrWhiteSpace(existingStr))
+        {
+            return (payload, channelOverride);
+        }
+
+        var stableId = Guid.NewGuid().ToString("D");
+
+        if (channelOverride is not null)
+        {
+            var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (channelOverride.Properties is not null)
+            {
+                foreach (var kvp in channelOverride.Properties)
+                    props[kvp.Key] = kvp.Value;
+            }
+            props["delivery_id"] = stableId;
+
+            var clonedOverride = new NotificationChannelOverride
+            {
+                Destination = channelOverride.Destination,
+                Credential = channelOverride.Credential,
+                Properties = props
+            };
+            return (payload, clonedOverride);
+        }
+
+        var metadata = payload.Metadata is not null
+            ? new Dictionary<string, object>(payload.Metadata)
+            : new Dictionary<string, object>();
+        metadata["delivery_id"] = stableId;
+
+        var clonedPayload = new NotificationPayload
+        {
+            To = payload.To,
+            Subject = payload.Subject,
+            Body = payload.Body,
+            Metadata = metadata
+        };
+        return (clonedPayload, null);
+    }
+
     private static string Capitalize(string s) =>
         s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    private static string FormatChannelRegistrationName(string channelName) => channelName.ToLowerInvariant() switch
+    {
+        "googlechat" => "GoogleChat",
+        "pagerduty"  => "PagerDuty",
+        "whatsapp"   => "WhatsApp",
+        "rocketchat" => "RocketChat",
+        "inapp"      => "InApp",
+        _            => Capitalize(channelName)
+    };
 }

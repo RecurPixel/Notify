@@ -9,6 +9,17 @@ namespace RecurPixel.Notify;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
+    /// Registers <see cref="Channels.SlackChannel"/> in the DI container keyed as <c>slack:default</c>
+    /// for dynamic per-call override dispatch without static credentials.
+    /// </summary>
+    public static IServiceCollection AddSlackChannel(this IServiceCollection services)
+    {
+        new SlackRegistrar().Register(services,
+            new NotifyOptions { Slack = new SlackOptions { AllowDynamicOverrides = true } });
+        return services;
+    }
+
+    /// <summary>
     /// Registers <see cref="Channels.SlackChannel"/> in the DI container keyed as <c>slack:default</c>.
     /// Delegates to <see cref="SlackRegistrar"/>.
     /// </summary>

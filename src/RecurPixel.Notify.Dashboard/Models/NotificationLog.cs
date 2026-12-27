@@ -59,21 +59,30 @@ public class NotificationLog
     /// <summary>
     /// Creates a <see cref="NotificationLog"/> from a <see cref="NotifyResult"/>.
     /// <c>IsBulk</c> is derived from whether <see cref="NotifyResult.BulkBatchId"/> is set.
+    /// String fields are bounded to match the relational column limits.
     /// </summary>
     public static NotificationLog FromResult(NotifyResult result) => new()
     {
-        Channel       = result.Channel,
-        Provider      = result.Provider,
-        Recipient     = result.Recipient ?? string.Empty,
-        Subject       = result.Subject,
-        EventName     = result.EventName,
+        Channel       = Truncate(result.Channel, 50) ?? string.Empty,
+        Provider      = Truncate(result.Provider, 50) ?? string.Empty,
+        Recipient     = Truncate(result.Recipient, 500) ?? string.Empty,
+        Subject       = Truncate(result.Subject, 500),
+        EventName     = Truncate(result.EventName, 200),
         Success       = result.Success,
-        ProviderId    = result.ProviderId,
-        Error         = result.Error,
+        ProviderId    = Truncate(result.ProviderId, 200),
+        Error         = Truncate(result.Error, 2000),
         IsBulk        = result.BulkBatchId is not null,
-        BulkBatchId   = result.BulkBatchId,
+        BulkBatchId   = Truncate(result.BulkBatchId, 50),
         UsedFallback  = result.UsedFallback,
-        NamedProvider = result.NamedProvider,
+        NamedProvider = Truncate(result.NamedProvider, 100),
         SentAt        = result.SentAt == default ? DateTime.UtcNow : result.SentAt,
     };
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (value is null || value.Length <= maxLength)
+            return value;
+
+        return value.Substring(0, maxLength);
+    }
 }

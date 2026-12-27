@@ -12,8 +12,15 @@
     <!-- Full library via SDK meta-package (includes all adapters + Dashboard) -->
     <ProjectReference Include="..\..\src\RecurPixel.Notify.Sdk\RecurPixel.Notify.Sdk.csproj" />
 
+    <!-- Optional OpenTelemetry integration (excluded from Sdk so Sdk never pulls OpenTelemetry.Api) -->
+    <ProjectReference Include="..\..\src\RecurPixel.Notify.OpenTelemetry\RecurPixel.Notify.OpenTelemetry.csproj" />
+
     <!-- EF Core SQLite provider — Dashboard.EfCore brings EF Core itself, we add the provider -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.11" />
+
+    <!-- OpenTelemetry SDK + in-memory exporter for /notify/telemetry -->
+    <PackageReference Include="OpenTelemetry" Version="1.15.3" />
+    <PackageReference Include="OpenTelemetry.Exporter.InMemory" Version="1.15.3" />
 
     <!-- Swagger UI for exploring endpoints -->
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.9.0" />

@@ -9,6 +9,17 @@ namespace RecurPixel.Notify;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
+    /// Registers <see cref="Channels.DiscordChannel"/> in the DI container keyed as <c>discord:default</c>
+    /// for dynamic per-call override dispatch without static credentials.
+    /// </summary>
+    public static IServiceCollection AddDiscordChannel(this IServiceCollection services)
+    {
+        new DiscordRegistrar().Register(services,
+            new NotifyOptions { Discord = new DiscordOptions { AllowDynamicOverrides = true } });
+        return services;
+    }
+
+    /// <summary>
     /// Registers <see cref="Channels.DiscordChannel"/> in the DI container keyed as <c>discord:default</c>.
     /// Delegates to <see cref="DiscordRegistrar"/>.
     /// </summary>

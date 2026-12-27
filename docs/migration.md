@@ -8,6 +8,24 @@ nav_order: 9
 
 ---
 
+## v0.3.0 → v0.4.0
+
+**No breaking changes.** All v0.3.0 code compiles and runs without modification (`AssemblyVersion` remains `0.3.0.0`).
+
+### What's new (opt-in)
+
+- **`RecurPixel.Notify.Webhook`**, **`RecurPixel.Notify.GoogleChat`**, **`RecurPixel.Notify.PagerDuty`**, **`RecurPixel.Notify.Ntfy`**, **`RecurPixel.Notify.Pushover`** (all included in `RecurPixel.Notify.Sdk`): pure-HTTP adapters with `IDynamicNotificationChannel`, `ResponseHeadersRead` + 4 KB bounded error reads, structured `FailureKind`/`RetryAfter`/`StatusCode`, secret redaction, and SSRF protection.
+- **`RecurPixel.Notify.OpenTelemetry`** (standalone; not in `Sdk`): `.AddRecurPixelNotifyInstrumentation()` for `TracerProviderBuilder` and `MeterProviderBuilder`. Native `ActivitySource("RecurPixel.Notify")` and `Meter("RecurPixel.Notify")` are emitted directly by the Orchestrator.
+- **Dynamic Channel Overrides**: `NotificationChannelOverride`, `IDynamicNotificationChannel`, and `NotifyContext.ChannelOverrides` on `Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover` (plus parameterless `Add*Channel()` registration overloads and `AllowDynamicOverrides = true`).
+- **Structured Failure Handling**: `FailureKind`, `NotifyResult.RetryAfter`, `NotifyResult.StatusCode`, and `RetryOptions.MaxDelayMs`. Existing adapters that leave `FailureKind` null keep their v0.3.0 retry behavior.
+- **SSRF & HTTP Hardening**: Default-on SSRF protection for `Webhook` and dynamic override clients (`slack:dynamic`, `discord:dynamic`, `teams:dynamic`, `googlechat:dynamic`, `pagerduty:dynamic`, `ntfy:dynamic`); static clients remain proxy-compatible (`UseProxy = true`, opt-in `EnableStaticSsrfGuard = true`).
+- **Adapter & Dashboard Fixes**: Slack `BotToken`-only registration fix; Telegram token validation/redaction and HTTP 200 `ok:false` handling; Teams `@type`/`@context`, Power Automate `AdaptiveCard`, `sig=` redaction, and legacy HTTP 200 error detection; Dashboard `NotificationLog.FromResult` column truncation, SQL `GROUP BY` stats query, `403 Forbidden` for authenticated-but-unauthorized requests, and response security headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`).
+
+{: .warning }
+> **OpenTelemetry `AddHttpClientInstrumentation()` note:** Standard HTTP client instrumentation records `url.full`, which can expose Telegram bot tokens, Google Chat `key=`/`token=` query parameters, Teams `sig=` query parameters, and Slack/Discord webhook URLs. Configure `url.full` redaction or filtering when enabling HTTP client instrumentation.
+
+---
+
 ## v0.2.0 → v0.3.0
 
 **No breaking changes.** All v0.2.0 code compiles and runs without modification.

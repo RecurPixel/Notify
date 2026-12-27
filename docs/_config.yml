@@ -7,7 +7,7 @@ remote_theme: just-the-docs/just-the-docs
 title: RecurPixel.Notify
 description: A modular, DI-native NuGet notification library for ASP.NET Core.
 baseurl: "/Notify"
-url: "https://recurpixel.github.io"
+url: "https://recurpixel.com"
 
 # Color scheme
 color_scheme: light

@@ -7,9 +7,9 @@ Test the GitHub Actions workflow **locally in Docker** before pushing to GitHub 
 ### What Gets Tested
 
 - ✅ `.NET dependency restoration`
-- ✅ `Release build` with all 39 projects
+- ✅ `Release build` with all 45 packable projects
 - ✅ `Unit tests` execution
-- ✅ **All 39 NuGet packages are created** (including the critical Sdk meta-package)
+- ✅ **All 45 NuGet packages are created** (including the critical Sdk meta-package)
 - ✅ Package naming and versioning
 - ✅ Meta-package configuration (`<IncludeBuildOutput>`, `<IsPackable>`)
 
@@ -38,24 +38,24 @@ chmod +x test-workflow.sh
 3. **Builds** the entire solution in Release mode
 4. **Runs** all unit tests
 5. **Packs** NuGet packages to `./nupkgs/`
-6. **Validates** that exactly 39 `.nupkg` files were created
+6. **Validates** that exactly 45 `.nupkg` files were created
 7. **Reports** final package list and total size
 
 ### Expected Output
 
 ```
 📦 Checking packed packages...
-Total .nupkg files: 39
-✅ All 39 packages present!
+Total .nupkg files: 45
+✅ All 45 packages present!
 
 📋 Final Package List:
-     1 RecurPixel.Notify.Core.0.3.0.nupkg
-     2 RecurPixel.Notify.Orchestrator.0.3.0.nupkg
-     3 RecurPixel.Notify.0.3.0.nupkg
-     4 RecurPixel.Notify.Email.SendGrid.0.3.0.nupkg
-     5 RecurPixel.Notify.Email.Smtp.0.3.0.nupkg
+     1 RecurPixel.Notify.Core.0.4.0.nupkg
+     2 RecurPixel.Notify.Orchestrator.0.4.0.nupkg
+     3 RecurPixel.Notify.0.4.0.nupkg
+     4 RecurPixel.Notify.Email.SendGrid.0.4.0.nupkg
+     5 RecurPixel.Notify.Email.Smtp.0.4.0.nupkg
      ...
-    39 RecurPixel.Notify.Sdk.0.3.0.nupkg
+    45 RecurPixel.Notify.Sdk.0.4.0.nupkg
 
 ✅ Docker build successful!
 📤 Workflow validation complete. Ready to publish!
@@ -95,9 +95,9 @@ cat RecurPixel.Notify.Sdk.inspect/.nuspec
 ### Pre-Push Checklist
 
 - [ ] Run `./test-workflow.bat` (or `.sh`)
-- [ ] All 39 packages created successfully
+- [ ] All 45 packages created successfully
 - [ ] No build or test errors
-- [ ] Version number matches your release tag (e.g., `0.3.0`)
+- [ ] Version number matches your release tag (e.g., `0.4.0`)
 - [ ] Review `./nupkgs/` directory for size anomalies
 
 ✅ **Then:** Push to GitHub and create a release.
@@ -105,7 +105,7 @@ cat RecurPixel.Notify.Sdk.inspect/.nuspec
 ### GitHub Actions Workflow File
 
 The actual CI/CD workflow is defined in:
-- [.github/workflows/publish-nuget.yml](../.github/workflows/publish-nuget.yml)
+- [.github/workflows/publish-nuget.yml](.github/workflows/publish-nuget.yml)
 
 It uses:
 - 6-tier dependency ordering (Core → Orchestrator → Main → Adapters+Dashboard → Dashboard.EfCore → SDK)

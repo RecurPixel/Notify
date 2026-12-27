@@ -112,7 +112,11 @@ internal sealed class NotifyService : INotifyService
         // Dispatch each active channel, logging a warning when no payload is provided
         foreach (var channelName in activeChannels)
         {
-            if (context.Channels is null || !context.Channels.ContainsKey(channelName))
+            if (ct.IsCancellationRequested)
+                break;
+
+            var payload = ResolveChannelPayload(context.Channels, channelName);
+            if (payload is null)
             {
                 _logger.LogWarning(
                     "Event '{EventName}' targets channel '{Channel}' but no payload was provided " +
@@ -130,8 +134,15 @@ internal sealed class NotifyService : INotifyService
                 continue;
             }
 
-            var payload = context.Channels[channelName];
-            var dispatchResult = await _dispatcher.DispatchAsync(channelName, ResolvePayload(payload, channelName, context.User), retryOptions, ct);
+            var channelOverride = ResolveChannelOverride(context.ChannelOverrides, channelName);
+            var dispatchResult = await _dispatcher.DispatchAsync(
+                channelName,
+                ResolvePayload(payload, channelName, context.User),
+                retryOptions,
+                ct,
+                channelOverride,
+                eventName,
+                bulkBatchId);
             dispatchResult.EventName    = eventName;
             dispatchResult.Metadata     = context.Metadata;
             dispatchResult.Subject      = payload.Subject;
@@ -153,12 +164,14 @@ internal sealed class NotifyService : INotifyService
         // Fire delivery hook only for actual dispatch attempts (not missing-payload skips)
         await InvokeDeliveryHookAsync(dispatchedResults);
 
-        // Cross-channel fallback: only when ALL primary dispatches failed and a chain is defined
+        // Cross-channel fallback: only when ALL primary dispatches failed, not canceled, and a chain is defined
         var dispatched = activeChannels
-            .Where(ch => context.Channels?.ContainsKey(ch) == true)
+            .Where(ch => ResolveChannelPayload(context.Channels, ch) is not null)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        if (eventDef.FallbackChain is { Count: > 0 } && channelResults.All(r => !r.Success))
+        if (!ct.IsCancellationRequested &&
+            eventDef.FallbackChain is { Count: > 0 } &&
+            channelResults.All(r => !r.Success))
         {
             _logger.LogDebug(
                 "All primary channels failed for event={Event}. Attempting cross-channel fallback chain.",
@@ -168,14 +181,13 @@ internal sealed class NotifyService : INotifyService
                 eventDef.FallbackChain,
                 dispatched,
                 context,
+                eventName,
+                bulkBatchId,
                 retryOptions,
                 ct);
 
             if (fallbackResult is not null)
             {
-                fallbackResult.EventName   = eventName;
-                fallbackResult.Metadata    = context.Metadata;
-                fallbackResult.BulkBatchId = bulkBatchId;
                 channelResults.Add(fallbackResult);
             }
         }
@@ -197,8 +209,8 @@ internal sealed class NotifyService : INotifyService
         CancellationToken ct = default)
     {
         var batchId = Guid.NewGuid().ToString();
-        var concurrencyLimit = _notifyOptions.Bulk?.ConcurrencyLimit ?? 10;
-        var semaphore = new SemaphoreSlim(concurrencyLimit);
+        var concurrencyLimit = Math.Max(1, _notifyOptions.Bulk?.ConcurrencyLimit ?? 10);
+        using var semaphore = new SemaphoreSlim(concurrencyLimit);
 
         _logger.LogDebug(
             "BulkTrigger event={Event} contexts={Count} concurrency={Limit} batchId={BatchId}",
@@ -233,18 +245,24 @@ internal sealed class NotifyService : INotifyService
         IReadOnlyList<string> chain,
         HashSet<string> alreadyDispatched,
         NotifyContext context,
+        string eventName,
+        string? bulkBatchId,
         RetryOptions? retryOptions,
         CancellationToken ct)
     {
         foreach (var channel in chain)
         {
+            if (ct.IsCancellationRequested)
+                return null;
+
             if (alreadyDispatched.Contains(channel))
             {
                 _logger.LogDebug("Fallback chain: skipping channel={Channel} — already attempted.", channel);
                 continue;
             }
 
-            if (context.Channels is null || !context.Channels.TryGetValue(channel, out var payload))
+            var payload = ResolveChannelPayload(context.Channels, channel);
+            if (payload is null)
             {
                 _logger.LogDebug("Fallback chain: skipping channel={Channel} — no payload in context.", channel);
                 continue;
@@ -252,8 +270,21 @@ internal sealed class NotifyService : INotifyService
 
             _logger.LogDebug("Fallback chain: trying channel={Channel}.", channel);
 
-            var result = await _dispatcher.DispatchAsync(channel, ResolvePayload(payload, channel, context.User), retryOptions, ct);
+            var channelOverride = ResolveChannelOverride(context.ChannelOverrides, channel);
+            var result = await _dispatcher.DispatchAsync(
+                channel,
+                ResolvePayload(payload, channel, context.User),
+                retryOptions,
+                ct,
+                channelOverride,
+                eventName,
+                bulkBatchId,
+                usedFallback: true);
             result.UsedFallback = true;
+            result.EventName    = eventName;
+            result.Metadata     = context.Metadata;
+            result.Subject      = payload.Subject;
+            result.BulkBatchId  = bulkBatchId;
 
             await InvokeHookSafe(result);
 
@@ -264,6 +295,44 @@ internal sealed class NotifyService : INotifyService
             }
 
             _logger.LogDebug("Fallback chain: channel={Channel} failed — trying next.", channel);
+        }
+
+        return null;
+    }
+
+    private static NotificationPayload? ResolveChannelPayload(
+        Dictionary<string, NotificationPayload>? channels,
+        string channelName)
+    {
+        if (channels is null || channels.Count == 0)
+            return null;
+
+        if (channels.TryGetValue(channelName, out var exact))
+            return exact;
+
+        foreach (var kvp in channels)
+        {
+            if (string.Equals(kvp.Key, channelName, StringComparison.OrdinalIgnoreCase))
+                return kvp.Value;
+        }
+
+        return null;
+    }
+
+    private static NotificationChannelOverride? ResolveChannelOverride(
+        Dictionary<string, NotificationChannelOverride>? overrides,
+        string channelName)
+    {
+        if (overrides is null || overrides.Count == 0)
+            return null;
+
+        if (overrides.TryGetValue(channelName, out var exact))
+            return exact;
+
+        foreach (var kvp in overrides)
+        {
+            if (string.Equals(kvp.Key, channelName, StringComparison.OrdinalIgnoreCase))
+                return kvp.Value;
         }
 
         return null;
@@ -319,13 +388,16 @@ internal sealed class NotifyService : INotifyService
     {
         if (_orchOptions.HasDeliveryHandlers)
         {
-            try
+            foreach (var handler in _orchOptions.DeliveryHandlers)
             {
-                await _orchOptions.InvokeDeliveryHandlers(result, _serviceProvider);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "OnDelivery hook threw for channel={Channel}", result.Channel);
+                try
+                {
+                    await handler(result, _serviceProvider);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "OnDelivery hook threw for channel={Channel}", result.Channel);
+                }
             }
         }
 

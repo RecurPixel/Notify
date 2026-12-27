@@ -23,11 +23,14 @@ dotnet add package RecurPixel.Notify.Email.SendGrid
 Register it explicitly in DI:
 
 ```csharp
-builder.Services.AddSendGridChannel(options =>
+using RecurPixel.Notify;
+using RecurPixel.Notify.Configuration;
+
+builder.Services.AddSendGridChannel(new SendGridOptions
 {
-    options.ApiKey    = builder.Configuration["Notify:Email:SendGrid:ApiKey"];
-    options.FromEmail = "no-reply@yourapp.com";
-    options.FromName  = "Your App";
+    ApiKey    = builder.Configuration["Notify:Email:SendGrid:ApiKey"]!,
+    FromEmail = "no-reply@yourapp.com",
+    FromName  = "Your App"
 });
 ```
 
@@ -35,7 +38,7 @@ Inject and use the channel directly:
 
 ```csharp
 public class AuthService(
-    [FromKeyedServices("email")] INotificationChannel emailChannel)
+    [FromKeyedServices("email:sendgrid")] INotificationChannel emailChannel)
 {
     public async Task SendOtpAsync(string email, string otp)
     {
@@ -56,7 +59,7 @@ public class AuthService(
 
 **What you don't get:** Multi-channel dispatch, event definitions, retry/fallback chains, conditions, or `INotifyService`. Add the Orchestrator package to unlock those.
 
-> **Note on DI registration:** Each adapter registers itself as `INotificationChannel` keyed by channel name (`"email"`, `"sms"`, `"push"`, etc.). The implementation class (`SendGridChannel`) is `internal` — you never reference it directly. You only use `INotificationChannel`.
+> **Note on DI registration:** Multi-provider adapters register themselves as `INotificationChannel` keyed by `"<channel>:<provider>"` (e.g. `"email:sendgrid"`, `"sms:twilio"`), and single-provider adapters register under `"<channel>:default"` (e.g. `"slack:default"`, `"webhook:default"`). You only depend on `INotificationChannel` (or `IDynamicNotificationChannel`).
 
 ---
 
@@ -138,10 +141,9 @@ public class OrderService(INotifyService notify)
 
 ```bash
 dotnet add package RecurPixel.Notify.Sdk
-dotnet add package RecurPixel.Notify.InApp
 ```
 
-The SDK meta-package pulls Core + Orchestrator + all provider adapters. Registration is identical to Tier 2:
+The SDK meta-package pulls Core + Orchestrator + Dashboard + all 38 provider adapters (including `InApp`; `RecurPixel.Notify.OpenTelemetry` is installed separately when needed). Registration is identical to Tier 2:
 
 ```csharp
 builder.Services.AddInAppChannel(opts => opts.UseHandler<IApplicationDbContext>(...));

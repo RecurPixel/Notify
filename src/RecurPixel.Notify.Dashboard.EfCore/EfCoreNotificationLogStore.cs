@@ -91,18 +91,22 @@ public class EfCoreNotificationLogStore<TContext> : INotificationLogStore
         var todayUtc    = DateTime.UtcNow.Date;
         var tomorrowUtc = todayUtc.AddDays(1);
 
-        var logs = await _db.Set<NotificationLog>()
+        var grouped = await _db.Set<NotificationLog>()
             .AsNoTracking()
             .Where(l => l.SentAt >= todayUtc && l.SentAt < tomorrowUtc)
-            .Select(l => new { l.Success, l.Channel })
+            .GroupBy(l => new { l.Channel, l.Success })
+            .Select(g => new { g.Key.Channel, g.Key.Success, Count = g.Count() })
             .ToListAsync(ct);
+
+        var totalSent    = grouped.Sum(g => g.Count);
+        var successCount = grouped.Where(g => g.Success).Sum(g => g.Count);
 
         return new NotificationLogStats
         {
-            TotalSent          = logs.Count,
-            SuccessCount       = logs.Count(l => l.Success),
-            FailureCount       = logs.Count(l => !l.Success),
-            ActiveChannelCount = logs.Select(l => l.Channel).Distinct().Count()
+            TotalSent          = totalSent,
+            SuccessCount       = successCount,
+            FailureCount       = totalSent - successCount,
+            ActiveChannelCount = grouped.Select(g => g.Channel).Distinct().Count()
         };
     }
 }

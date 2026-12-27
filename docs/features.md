@@ -86,8 +86,15 @@ foreach (var result in triggerResult.ChannelResults)
 | `ProviderId`    | `string?`  | Provider's message ID (e.g., SendGrid message ID)             |
 | `Recipient`     | `string?`  | Who received it: email address, phone, user ID, etc.          |
 | `Error`         | `string?`  | Error message from the provider (null if `Success == true`)   |
-| `UsedFallback`  | `bool`     | True if this channel fired because a previous fallback failed |
-| `SentAt`        | `DateTime` | When the send occurred                                        |
+| `UsedFallback`  | `bool`                        | True if this channel fired because a previous fallback failed |
+| `SentAt`        | `DateTime`                    | When the send occurred                                        |
+| `EventName`     | `string?`                     | Event name from `TriggerAsync` (`null` for direct sends)      |
+| `BulkBatchId`   | `string?`                     | Shared correlation ID across a `BulkTriggerAsync` batch       |
+| `Subject`       | `string?`                     | Notification subject from the payload                         |
+| `Metadata`      | `Dictionary<string, object>?` | Passthrough from `NotifyContext.Metadata`                     |
+| `FailureKind`   | `FailureKind?`                | Failure classification (`Transient`, `RateLimited`, `Terminal`, `InvalidPayload`, `Unknown`) |
+| `RetryAfter`    | `TimeSpan?`                   | Provider-supplied retry delay (`Retry-After` or rate-limit reset) |
+| `StatusCode`    | `int?`                        | HTTP status code returned by the provider, when applicable    |
 
 ### BulkTriggerResult — from `BulkTriggerAsync`
 
@@ -138,7 +145,8 @@ Automatically retry failed sends with configurable delay and exponential backoff
   "Retry": {
     "MaxAttempts": 3,
     "DelayMs": 500,
-    "ExponentialBackoff": true
+    "ExponentialBackoff": true,
+    "MaxDelayMs": 30000
   }
 }
 ```
@@ -151,13 +159,13 @@ Per-event config overrides the global setting for that event. `orchestratorOptio
 // Inside the orchestratorOptions => { ... } lambda
 orchestratorOptions.DefineEvent("auth.otp", e => e
     .UseChannels("sms")
-    .WithRetry(maxAttempts: 5, delayMs: 300)
+    .WithRetry(maxAttempts: 5, delayMs: 300, exponentialBackoff: true, maxDelayMs: 10_000)
 );
 ```
 
-### Backoff schedule
+### Backoff schedule & structured failure handling
 
-With `ExponentialBackoff: true` and `DelayMs: 500`, the delays between attempts are:
+With `ExponentialBackoff: true` and `DelayMs: 500`, delays double per attempt and are capped at `MaxDelayMs` (default `30000` ms):
 
 | Attempt | Delay    |
 | ------- | -------- |
@@ -165,7 +173,11 @@ With `ExponentialBackoff: true` and `DelayMs: 500`, the delays between attempts 
 | 2 → 3   | 1,000 ms |
 | 3 → 4   | 2,000 ms |
 
-Each attempt doubles. Retries stop when `MaxAttempts` is reached or a send succeeds.
+When an adapter populates `NotifyResult.FailureKind`, the orchestrator handles retries intelligently:
+
+- **`Transient` / `Unknown` / `null`** — retried up to `MaxAttempts` with backoff (preserving v0.3.0 behavior for adapters that do not classify errors).
+- **`RateLimited`** — honors `NotifyResult.RetryAfter` when within `MaxDelayMs`; if `RetryAfter > MaxDelayMs`, stops retrying inline and returns immediately so your worker/outbox can reschedule.
+- **`Terminal` / `InvalidPayload`** — stops retrying immediately (e.g. `401`/`403`/`404`/`410`, SSRF block, rejected 3xx, invalid config) and advances to the fallback chain right away.
 
 ---
 
@@ -434,6 +446,10 @@ Multiple `OnDelivery` registrations are composable — all fire in registration 
 | `EventName`     | Event name passed to `TriggerAsync`. `null` for direct sends.    |
 | `BulkBatchId`   | Shared ID across all results in one `BulkTriggerAsync` call.     |
 | `Subject`       | Notification subject from the payload.                           |
+| `Metadata`      | Passthrough dictionary from `NotifyContext.Metadata`.            |
+| `FailureKind`   | Structured failure category (`Transient`, `RateLimited`, `Terminal`, `InvalidPayload`, `Unknown`). |
+| `RetryAfter`    | Provider-suggested retry delay, when available.                  |
+| `StatusCode`    | HTTP status code returned by the provider, when applicable.      |
 
 You own the log table. We call the hook. The hook is the only persistence boundary.
 
@@ -536,23 +552,85 @@ builder.Services.AddInAppChannel(opts =>
 
 ---
 
-Add your own channel by implementing `INotificationChannel`:
+## Dynamic Channel Overrides
+
+Multi-tenant apps often resolve webhook URLs or tokens per tenant at runtime rather than at startup. Channels implementing `IDynamicNotificationChannel` (`Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Pushover`) accept a per-call `NotificationChannelOverride` through `NotifyContext.ChannelOverrides` (case-insensitive channel key lookup).
+
+Register dynamic-only adapters with the parameterless overload (e.g. `builder.Services.AddWebhookChannel()`, `AddSlackChannel()`) or set `AllowDynamicOverrides = true` in `NotifyOptions`:
 
 ```csharp
-public class MyPagerDutyChannel : NotificationChannelBase
+var result = await notify.TriggerAsync("alert.fired", new NotifyContext
+{
+    Channels = new()
+    {
+        ["slack"]   = new() { Subject = "Incident", Body = "API error rate exceeded 5%" },
+        ["webhook"] = new() { Body = "{\"event\":\"alert.fired\",\"severity\":\"critical\"}" }
+    },
+    ChannelOverrides = new()
+    {
+        ["slack"] = new NotificationChannelOverride
+        {
+            Destination = tenant.SlackWebhookUrl
+        },
+        ["webhook"] = new NotificationChannelOverride
+        {
+            Destination = tenant.WebhookUrl,
+            Credential  = tenant.WebhookSecret,
+            Properties  = new() { ["delivery_id"] = alertDeliveryId }
+        }
+    }
+});
+```
+
+- **Fail-closed:** Passing an override for a channel that does not implement `IDynamicNotificationChannel` fails immediately with `FailureKind.InvalidPayload` (never silently falling back to static credentials).
+- **SSRF protection:** Dynamic overrides on URL-based adapters (`Slack`, `Discord`, `Teams`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Webhook`) use a dedicated SSRF-guarded `HttpClient` (`AllowAutoRedirect = false`, `UseProxy = false`, DNS validation blocking private/loopback/link-local/cloud metadata ranges) while static configured clients remain proxy-compatible.
+- **No credential exfiltration:** Static credentials (`Webhook` signing secrets, `PagerDuty` routing keys, `Ntfy` tokens/passwords) are never sent to custom dynamic origins unless explicitly provided on the override.
+
+---
+
+## OpenTelemetry
+
+The Orchestrator natively emits `System.Diagnostics.ActivitySource("RecurPixel.Notify")` spans and `System.Diagnostics.Metrics.Meter("RecurPixel.Notify")` metrics with zero extra NuGet dependencies and zero overhead when no listener is attached.
+
+Install the optional `RecurPixel.Notify.OpenTelemetry` package to wire them into an OpenTelemetry SDK host:
+
+```bash
+dotnet add package RecurPixel.Notify.OpenTelemetry
+```
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddRecurPixelNotifyInstrumentation())
+    .WithMetrics(metrics => metrics.AddRecurPixelNotifyInstrumentation());
+```
+
+- **Span tags:** `notify.channel`, `notify.provider`, `notify.event_name`, `notify.success`, `notify.used_fallback`, `notify.failure_kind`, `notify.status_code`, `notify.bulk_batch_id`, and `notify.recipient_hash` (first 8 lowercase hex chars of SHA-256 — never raw PII).
+- **Metrics:** `notify.deliveries` (counter), `notify.delivery.duration` (histogram, ms), and `notify.retries` (counter), tagged with low-cardinality dimensions (`notify.channel`, `notify.provider`, `notify.success`, `notify.failure_kind`).
+
+{: .warning }
+> **HTTP client instrumentation warning:** If you also enable `AddHttpClientInstrumentation()`, OpenTelemetry records `url.full`, which can expose Telegram bot tokens, Google Chat `key=`/`token=` query parameters, Teams `sig=` query parameters, and Slack/Discord webhook URLs. Configure `url.full` scrubbing on your HTTP instrumentation.
+
+---
+
+## Custom Channels
+
+Add your own channel by extending `NotificationChannelBase`:
+
+```csharp
+public class MyOpsgenieChannel : NotificationChannelBase
 {
     private readonly IHttpClientFactory _http;
-    private readonly ILogger<MyPagerDutyChannel> _logger;
-    private readonly string _routingKey;
+    private readonly ILogger<MyOpsgenieChannel> _logger;
+    private readonly string _apiKey;
 
-    public MyPagerDutyChannel(IHttpClientFactory http, ILogger<MyPagerDutyChannel> logger, string routingKey)
+    public MyOpsgenieChannel(IHttpClientFactory http, ILogger<MyOpsgenieChannel> logger, string apiKey)
     {
         _http = http;
         _logger = logger;
-        _routingKey = routingKey;
+        _apiKey = apiKey;
     }
 
-    public override string ChannelName => "pagerduty";
+    public override string ChannelName => "opsgenie";
 
     public override async Task<NotifyResult> SendAsync(NotificationPayload payload, CancellationToken ct = default)
     {
@@ -572,7 +650,7 @@ public class MyPagerDutyChannel : NotificationChannelBase
 Register it:
 
 ```csharp
-builder.Services.AddKeyedSingleton<INotificationChannel, MyPagerDutyChannel>("pagerduty");
+builder.Services.AddKeyedSingleton<INotificationChannel, MyOpsgenieChannel>("opsgenie:default");
 ```
 
 Use it:
@@ -580,7 +658,7 @@ Use it:
 ```csharp
 await notify.TriggerAsync("critical.alert", new NotifyContext
 {
-    Channels = new() { ["pagerduty"] = new() { Subject = "DB down", Body = errorDetails } }
+    Channels = new() { ["opsgenie"] = new() { Subject = "DB down", Body = errorDetails } }
 });
 ```
 

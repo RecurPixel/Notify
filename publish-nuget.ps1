@@ -1,15 +1,15 @@
-<#
+﻿<#
 .SYNOPSIS
     Publishes all RecurPixel.Notify packages to NuGet.org in dependency order.
 
 .DESCRIPTION
-    Packs and pushes all 39 packages in six tiers:
+    Packs and pushes all 45 packages in six tiers:
       Tier 0: Core (no dependencies)
       Tier 1: Orchestrator (depends on Core)
       Tier 2: RecurPixel.Notify meta-package (depends on Core + Orchestrator)
-      Tier 3: All 33 adapters + Dashboard (depend on Core)
+      Tier 3: All 38 adapters + OpenTelemetry + Dashboard (depend on Core)
       Tier 4: Dashboard.EfCore (depends on Dashboard)
-      Tier 5: SDK meta-package (depends on everything)
+      Tier 5: SDK meta-package (depends on everything except OpenTelemetry)
 
     Each tier waits for NuGet indexing before proceeding to the next.
 
@@ -152,9 +152,15 @@ $Tier3 = @(
     "RecurPixel.Notify.Viber"
     "RecurPixel.Notify.Mattermost"
     "RecurPixel.Notify.RocketChat"
+    "RecurPixel.Notify.GoogleChat"
 
     # Other
     "RecurPixel.Notify.InApp"
+    "RecurPixel.Notify.Webhook"
+    "RecurPixel.Notify.PagerDuty"
+    "RecurPixel.Notify.Ntfy"
+    "RecurPixel.Notify.Pushover"
+    "RecurPixel.Notify.OpenTelemetry"
     "RecurPixel.Notify.Dashboard"
 )
 

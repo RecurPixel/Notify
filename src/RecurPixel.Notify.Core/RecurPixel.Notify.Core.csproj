@@ -8,6 +8,17 @@
   <ItemGroup>
     <InternalsVisibleTo Include="RecurPixel.Notify.Tests" />
     <InternalsVisibleTo Include="RecurPixel.Notify.InApp" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Orchestrator" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Slack" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Discord" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Teams" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Telegram" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Webhook" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.OpenTelemetry" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.GoogleChat" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.PagerDuty" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Ntfy" />
+    <InternalsVisibleTo Include="RecurPixel.Notify.Pushover" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.3" />

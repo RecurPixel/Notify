@@ -1,8 +1,8 @@
 # RecurPixel.Notify — Roadmap
 
-> Last updated: April 2026
-> Current stable: v0.3.0
-> Next: v0.4.0 (planned)
+> Last updated: December 2026
+> Current stable: v0.4.0
+> Next: v0.5.0 (planned)
 
 ---
 
@@ -12,7 +12,8 @@
 |---|---|---|
 | v0.2.0 | 35 adapters across all channels | Stable |
 | v0.3.0 | Dashboard observability + MSG91 + NotifyResult improvements | Stable |
-| v0.4.0 | Polly hooks, OpenTelemetry, additional adapters, Dashboard v2 | Planned |
+| v0.4.0 | Dynamic channel overrides, structured failure handling, Webhook, Google Chat, PagerDuty, ntfy, Pushover, OpenTelemetry | Stable |
+| v0.5.0 | Polly hooks, additional adapters, Dashboard v2 | Planned |
 
 ---
 
@@ -236,6 +237,18 @@ public async Task SendAsync(string eventName, NotifyContext ctx)
 
 ## v0.4.0
 
+### Shipped
+
+- **Dynamic Channel Overrides** — `NotificationChannelOverride`, `IDynamicNotificationChannel`, `NotifyContext.ChannelOverrides` (case-insensitive lookup, fail-closed on non-dynamic adapters), implemented on `Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover` with dynamic-only registration overloads and `AllowDynamicOverrides`.
+- **Structured Failure Handling** — `FailureKind` (`Unknown`, `Transient`, `RateLimited`, `Terminal`, `InvalidPayload`), `NotifyResult.FailureKind`, `NotifyResult.RetryAfter`, `NotifyResult.StatusCode`, and `RetryOptions.MaxDelayMs`. Orchestrator short-circuits retries and advances fallback immediately on `Terminal` and `InvalidPayload`.
+- **New Pure-HTTP Adapters** — `RecurPixel.Notify.Webhook` (verbatim UTF-8 body, HMAC-SHA256 `v1=<hex>` over `{ts}.{body}`, stable `X-Notify-Delivery-Id`, 4 KB bounded error snippets, DNS-resolved SSRF guard), `RecurPixel.Notify.GoogleChat`, `RecurPixel.Notify.PagerDuty`, `RecurPixel.Notify.Ntfy`, and `RecurPixel.Notify.Pushover`.
+- **OpenTelemetry** — native BCL `ActivitySource("RecurPixel.Notify")` + `Meter("RecurPixel.Notify")` in Orchestrator (strict PII-safe `notify.recipient_hash` on spans only; bounded metric tags) plus optional `RecurPixel.Notify.OpenTelemetry` (`AddRecurPixelNotifyInstrumentation()`).
+- **Adapter & Dashboard Hardening** — split-client SSRF model (default-on for Webhook and dynamic override clients; proxy-compatible static clients), `ResponseHeadersRead` + 4 KB bounded error reads + `HttpResponseMessage` disposal, Telegram token validation/redaction & `ok:false` handling, Teams `@type`/`@context` + AdaptiveCard + legacy HTTP 200 error detection, Dashboard `NotificationLog` column truncation, SQL `GROUP BY` stats query, `403 Forbidden` for authenticated-but-unauthorized users, and response security headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`).
+
+---
+
+## v0.5.0
+
 ### What's planned
 
 **Polly hooks (Phase 18)**
@@ -254,20 +267,6 @@ This is the right division of responsibility — you own the resilience policy, 
 
 ---
 
-**OpenTelemetry (Phase 19)**
-
-```csharp
-builder.Services.AddOpenTelemetry()
-    .WithTracing(tracing => tracing
-        .AddRecurPixelNotifyInstrumentation());
-```
-
-Emits one `Activity` per send attempt with tags: `notify.channel`, `notify.provider`, `notify.event_name`, `notify.success`, `notify.recipient_hash` (hashed, not raw PII).
-
-> **PII constraint:** Activity tags will never include raw recipient values (email address, phone number, device token). Only `notify.recipient_hash` (SHA-256, first 8 chars) is emitted. This is a hard rule — do not weaken it.
-
----
-
 **Additional adapters (Phase 20)**
 
 Candidates based on adoption and testability:
@@ -276,7 +275,7 @@ Candidates based on adoption and testability:
 - `WhatsApp.AiSensy` — popular managed WhatsApp BSP
 - Community-submitted adapters that pass the integration test requirement
 
-Community adapters must: extend `NotificationChannelBase`, include a unit test suite, and provide an integration test skeleton with a `SkippableFact` that gates on credentials. See `CONTRIBUTING.md` for the full checklist.
+Community adapters must extend `NotificationChannelBase`, include a unit test suite, and provide an integration test skeleton with a `SkippableFact` that gates on credentials.
 
 ---
 
@@ -288,7 +287,7 @@ Read-only enhancements on top of the v0.3.0 Dashboard:
 - Provider health indicators — per-provider success rate over the last 24h in the summary row
 - CSV export — download filtered log results from the UI
 
-**Not in v0.4.0 — retry actions:** Resending a failed notification from the dashboard requires storing the original `NotificationPayload` (not currently persisted), reconstructing a valid `NotifyContext`, and solving idempotency. This needs a dedicated design document before any code is written.
+**Not in v0.5.0 — retry actions:** Resending a failed notification from the dashboard requires storing the original `NotificationPayload` (not currently persisted), reconstructing a valid `NotifyContext`, and solving idempotency. This needs a dedicated design document before any code is written.
 
 ---
 
@@ -308,6 +307,14 @@ Read-only enhancements on top of the v0.3.0 Dashboard:
 
 ## Upgrading
 
+### v0.3.0 → v0.4.0
+
+No breaking changes. Strictly binary- and source-compatible with v0.3.0 (`AssemblyVersion` preserved at `0.3.0.0`).
+
+- Update `RecurPixel.Notify.Sdk` (or individual packages) to `0.4.0`
+- Optionally install `RecurPixel.Notify.OpenTelemetry` (standalone; not included in `Sdk`) to hook native tracing and metrics into OpenTelemetry
+- Optionally opt into dynamic overrides (`NotifyContext.ChannelOverrides` / parameterless `Add*Channel()`) or any of the five new adapters (`Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Pushover`)
+
 ### v0.2.0 → v0.3.0
 
 No breaking changes. All existing code compiles without modification.
@@ -324,4 +331,4 @@ To opt into dashboard logging:
 
 ---
 
-*RecurPixel.Notify — Roadmap. May 2026.*
+*RecurPixel.Notify — Roadmap. December 2026.*

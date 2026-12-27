@@ -56,21 +56,24 @@ dotnet add package RecurPixel.Notify.Email.SendGrid
 
 **Registration (`Program.cs`):**
 ```csharp
-builder.Services.AddSendGridChannel(opts =>
+using RecurPixel.Notify;
+using RecurPixel.Notify.Configuration;
+
+builder.Services.AddSendGridChannel(new SendGridOptions
 {
-    opts.ApiKey    = builder.Configuration["Notify:Email:SendGrid:ApiKey"]!;
-    opts.FromEmail = builder.Configuration["Notify:Email:SendGrid:FromEmail"]!;
-    opts.FromName  = builder.Configuration["Notify:Email:SendGrid:FromName"]!;
+    ApiKey    = builder.Configuration["Notify:Email:SendGrid:ApiKey"]!,
+    FromEmail = builder.Configuration["Notify:Email:SendGrid:FromEmail"]!,
+    FromName  = builder.Configuration["Notify:Email:SendGrid:FromName"]
 });
 ```
 
 **Service:**
 ```csharp
-using RecurPixel.Notify;        // INotificationChannel, NotificationPayload, NotifyResult
+using RecurPixel.Notify;        // NotificationPayload, NotifyResult
 using RecurPixel.Notify.Channels;
 
 public class OtpService(
-    [FromKeyedServices("email")] INotificationChannel email,
+    [FromKeyedServices("email:sendgrid")] INotificationChannel email,
     ILogger<OtpService> logger)
 {
     public async Task<bool> SendOtpAsync(string toEmail, string otp)
@@ -256,12 +259,11 @@ public class OrderService(INotifyService notify, ILogger<OrderService> logger)
 **Packages:**
 ```bash
 dotnet add package RecurPixel.Notify.Sdk
-dotnet add package RecurPixel.Notify.InApp
 ```
 
 **Registration (`Program.cs`):**
 
-Identical to Tier 2. The only difference is that all 30+ provider adapters are available in your project — you activate them by adding their credentials to `appsettings.json`.
+Identical to Tier 2. The only difference is that all 38 provider adapters (plus Dashboard) are available in your project — you activate them by adding their credentials to `appsettings.json`.
 
 ```csharp
 builder.Services.AddInAppChannel(opts =>

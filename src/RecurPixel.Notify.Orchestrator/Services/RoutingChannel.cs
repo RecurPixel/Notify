@@ -9,7 +9,7 @@ namespace RecurPixel.Notify;
 /// Bulk is handled by the base-class loop — each payload is dispatched independently,
 /// which means each can target a different named provider.
 /// </summary>
-internal sealed class RoutingChannel : NotificationChannelBase
+internal sealed class RoutingChannel : NotificationChannelBase, IDynamicNotificationChannel
 {
     private readonly string _channelName;
     private readonly ChannelDispatcher _dispatcher;
@@ -28,4 +28,11 @@ internal sealed class RoutingChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
         => _dispatcher.DispatchAsync(_channelName, payload, retryOptions: null, ct);
+
+    /// <inheritdoc/>
+    public Task<NotifyResult> SendAsync(
+        NotificationPayload payload,
+        NotificationChannelOverride channelOverride,
+        CancellationToken ct = default)
+        => _dispatcher.DispatchAsync(_channelName, payload, retryOptions: null, ct, channelOverride);
 }

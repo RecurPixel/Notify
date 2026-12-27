@@ -8,7 +8,17 @@ nav_order: 10
 
 ---
 
-## v0.4.0 — Planned (mid-2026)
+## v0.4.0 — Shipped
+
+- **Dynamic Channel Overrides** — `IDynamicNotificationChannel`, `NotificationChannelOverride`, `NotifyContext.ChannelOverrides` on `Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover`.
+- **Structured Failure Handling** — `FailureKind`, `NotifyResult.RetryAfter`, `NotifyResult.StatusCode`, `RetryOptions.MaxDelayMs`, and immediate retry short-circuiting on `Terminal`/`InvalidPayload`.
+- **New Pure-HTTP Adapters** — `RecurPixel.Notify.Webhook`, `RecurPixel.Notify.GoogleChat`, `RecurPixel.Notify.PagerDuty`, `RecurPixel.Notify.Ntfy`, and `RecurPixel.Notify.Pushover`.
+- **OpenTelemetry** — native `ActivitySource("RecurPixel.Notify")` + `Meter("RecurPixel.Notify")` and optional `RecurPixel.Notify.OpenTelemetry` package (`AddRecurPixelNotifyInstrumentation()`). Note: when enabling `AddHttpClientInstrumentation()`, configure `url.full` redaction so Telegram bot tokens, Google Chat `key=`/`token=` query params, Teams `sig=` query params, and webhook URLs are not exported.
+- **Adapter, Orchestrator & Dashboard Hardening** — split-client SSRF protection, `ResponseHeadersRead` + 4 KB bounded error reads, Slack/Telegram/Teams fixes, Dashboard column truncation, SQL `GROUP BY` stats, `403 Forbidden`, and response security headers.
+
+---
+
+## v0.5.0 — Planned
 
 ### Phase 18 — Polly Resilience Hooks
 
@@ -35,35 +45,6 @@ builder.Services.AddRecurPixelNotify(options => { ... })
 
 ---
 
-### Phase 19 — OpenTelemetry Integration
-
-Full distributed tracing via `System.Diagnostics.ActivitySource`. Every `TriggerAsync` call, channel dispatch, and provider API call becomes a traceable span.
-
-```csharp
-builder.Services.AddOpenTelemetry()
-    .WithTracing(tracing => tracing
-        .AddRecurPixelNotifyInstrumentation());
-```
-
-**Activity tags per send attempt:**
-
-| Tag | Value |
-|-----|-------|
-| `notify.channel` | `"email"`, `"sms"`, `"push"`, etc. |
-| `notify.provider` | `"sendgrid"`, `"twilio"`, etc. |
-| `notify.event_name` | Event name from `TriggerAsync` |
-| `notify.success` | `"true"` or `"false"` |
-| `notify.recipient_hash` | SHA-256 first 8 chars — never raw PII |
-| `notify.used_fallback` | `"true"` when a fallback channel fired |
-| `notify.bulk_batch_id` | Batch ID when part of a `BulkTriggerAsync` call |
-
-Exportable to OTLP, Zipkin, Jaeger, or any OpenTelemetry collector. No `Activity` is emitted if no listener is registered — zero overhead when OpenTelemetry is not configured.
-
-{: .note }
-> **Privacy:** `notify.recipient_hash` is a one-way hash — raw email addresses, phone numbers, and device tokens are never written to traces.
-
----
-
 ### Phase 20 — Additional Adapters
 
 New provider adapters based on adoption:
@@ -74,7 +55,7 @@ New provider adapters based on adoption:
 | `RecurPixel.Notify.WhatsApp.Gupshup` | Gupshup | WhatsApp |
 | `RecurPixel.Notify.WhatsApp.AiSensy` | AiSensy | WhatsApp |
 
-Community contributions welcome. Requirements: extend `NotificationChannelBase`, include a full unit test suite, provide a `SkippableFact` integration test that skips when credentials are absent. See [Contributing](https://github.com/RecurPixel/Notify/blob/main/CONTRIBUTING.md).
+Community contributions welcome. Requirements: extend `NotificationChannelBase`, include a full unit test suite, and provide a `SkippableFact` integration test that skips when credentials are absent.
 
 ---
 
@@ -87,7 +68,7 @@ Read-only enhancements to the [Dashboard](dashboard) introduced in v0.3.0:
 - **CSV export** — download filtered log results from the UI
 
 {: .warning }
-> **Retry actions are not in v0.4.0.** Resending a failed notification from the dashboard requires storing the original payload (not currently persisted) and solving idempotency. This needs a design document before any implementation.
+> **Retry actions are not in v0.5.0.** Resending a failed notification from the dashboard requires storing the original payload (not currently persisted) and solving idempotency. This needs a design document before any implementation.
 
 ---
 

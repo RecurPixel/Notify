@@ -236,6 +236,8 @@ builder.Services.AddNotifyDashboard(opts =>
 
 `PolicyName` takes precedence over `RequireRole` when both are set.
 
+Unauthenticated requests receive `401 Unauthorized`; authenticated users who fail `RequireRole` or `PolicyName` receive `403 Forbidden`. All dashboard UI and API responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`.
+
 {: .warning }
 > Always secure the dashboard before deploying to production. It exposes recipient addresses and provider message IDs.
 
@@ -330,7 +332,7 @@ Returns today's summary statistics (UTC day boundary).
 
 ## NotificationLog Entity
 
-The `NotificationLog` entity is written after every send attempt. The `FromResult` factory maps `NotifyResult` directly.
+The `NotificationLog` entity is written after every send attempt. The `FromResult` factory maps `NotifyResult` directly and truncates string fields to match EF Core column lengths (including `Error` to 2,000 characters) so oversized provider errors never fail persistence.
 
 | Field           | Type       | Description |
 | --------------- | ---------- | ----------- |

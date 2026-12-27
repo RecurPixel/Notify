@@ -165,6 +165,10 @@ Each `NotifyResult` contains:
 | `EventName`    | `string?`                   | Event name from `TriggerAsync` (null for direct sends) |
 | `BulkBatchId`  | `string?`                   | Shared ID across all results in a `BulkTriggerAsync` call |
 | `Subject`      | `string?`                   | Notification subject, populated from the payload |
+| `Metadata`     | `Dictionary<string, object>?` | Passthrough from `NotifyContext.Metadata` |
+| `FailureKind`  | `FailureKind?`              | Structured failure category (`Transient`, `RateLimited`, `Terminal`, `InvalidPayload`, `Unknown`) |
+| `RetryAfter`   | `TimeSpan?`                 | Provider-suggested retry delay from `Retry-After` / reset headers |
+| `StatusCode`   | `int?`                      | HTTP status code returned by the provider, when applicable |
 
 ---
 

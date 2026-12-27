@@ -15,6 +15,36 @@ internal static class NotifyOptionsValidator
         ValidateSms(options);
         ValidatePush(options);
         ValidateWhatsApp(options);
+        ValidateSingleProviderOptions(options);
+    }
+
+    private static void ValidateSingleProviderOptions(NotifyOptions options)
+    {
+        if (options.PagerDuty is not null &&
+            !string.IsNullOrWhiteSpace(options.PagerDuty.Region) &&
+            !string.Equals(options.PagerDuty.Region, "us", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(options.PagerDuty.Region, "eu", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Notify:PagerDuty:Region '{options.PagerDuty.Region}' is not valid. Use 'us' or 'eu'.");
+        }
+
+        if (options.Pushover?.Priority is < -2 or > 2)
+        {
+            throw new InvalidOperationException(
+                $"Notify:Pushover:Priority '{options.Pushover.Priority}' must be between -2 and 2.");
+        }
+
+        if (options.Pushover?.Priority == 2)
+        {
+            if (options.Pushover.RetrySeconds < 30)
+                throw new InvalidOperationException(
+                    "Notify:Pushover:RetrySeconds must be at least 30 when Priority is 2.");
+
+            if (options.Pushover.ExpireSeconds is < 1 or > 10800)
+                throw new InvalidOperationException(
+                    "Notify:Pushover:ExpireSeconds must be between 1 and 10800 when Priority is 2.");
+        }
     }
 
     private static void ValidateEmail(NotifyOptions options)

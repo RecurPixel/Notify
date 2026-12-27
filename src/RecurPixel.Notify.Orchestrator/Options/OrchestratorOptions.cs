@@ -69,6 +69,8 @@ public sealed class OrchestratorOptions
             await handler(result, serviceProvider);
     }
 
+    internal IReadOnlyList<Func<NotifyResult, IServiceProvider, Task>> DeliveryHandlers => _deliveryHandlers;
+
     internal bool HasDeliveryHandlers => _deliveryHandlers.Count > 0;
 
     internal EventRegistry Registry => _registry;

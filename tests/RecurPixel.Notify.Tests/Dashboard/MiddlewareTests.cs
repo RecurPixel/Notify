@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -309,7 +310,7 @@ public class MiddlewareTests
     }
 
     [Fact]
-    public async Task Get_WithRequireRole_AuthenticatedWrongRole_Returns401()
+    public async Task Get_WithRequireRole_AuthenticatedWrongRole_Returns403()
     {
         var options = new DashboardOptions { RequireRole = "Admin" };
 
@@ -341,8 +342,8 @@ public class MiddlewareTests
         var client = host.GetTestClient();
         client.DefaultRequestHeaders.Add(TestAuthHandler.RoleHeader, "Viewer"); // wrong role
 
-        var response = await host.GetTestClient().GetAsync("/notify-dashboard");
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var response = await client.GetAsync("/notify-dashboard");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     // ── Custom route prefix ───────────────────────────────────────────────────
@@ -385,5 +386,40 @@ public class MiddlewareTests
         Assert.Contains("PAGE_TITLE", html);
         Assert.Contains("API_BASE",   html);
         Assert.Contains("PAGE_SIZE",  html);
+    }
+
+    [Fact]
+    public async Task EmptyRoutePrefix_DoesNotHijackUnrelatedRoutes()
+    {
+        var options = new DashboardOptions { RoutePrefix = "" };
+        using var host = await new HostBuilder()
+            .ConfigureWebHost(web =>
+            {
+                web.UseTestServer()
+                   .ConfigureServices(services =>
+                   {
+                       services.AddLogging();
+                       services.AddRouting();
+                       services.AddSingleton(options);
+                       services.AddScoped<INotificationLogStore>(_ => DefaultStore().Object);
+                   })
+                   .UseEnvironment("Development")
+                   .Configure(app =>
+                   {
+                       app.UseNotifyDashboard();
+                       app.Run(ctx => ctx.Response.WriteAsync("app-route-ok"));
+                   });
+            })
+            .StartAsync();
+
+        var client = host.GetTestClient();
+
+        var dash = await client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, dash.StatusCode);
+        Assert.Contains("<!DOCTYPE html>", await dash.Content.ReadAsStringAsync());
+
+        var other = await client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, other.StatusCode);
+        Assert.Equal("app-route-ok", await other.Content.ReadAsStringAsync());
     }
 }

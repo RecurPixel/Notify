@@ -611,8 +611,7 @@ dotnet add package RecurPixel.Notify.WhatsApp.MetaCloud
   "Provider": "metacloud",
   "MetaCloud": {
     "PhoneNumberId": "1234567890",
-    "AccessToken": "EAAxxxxxxxxxxxxx",
-    "ApiVersion": "v18.0"
+    "AccessToken": "EAAxxxxxxxxxxxxx"
   }
 }
 ```
@@ -621,7 +620,6 @@ dotnet add package RecurPixel.Notify.WhatsApp.MetaCloud
 |---|---|---|
 | `PhoneNumberId` | ✅ | Meta Business phone number ID |
 | `AccessToken` | ✅ | Permanent system user access token |
-| `ApiVersion` | ❌ | API version (default: `v18.0`) |
 
 **Native bulk:** ❌ No — Meta policy restricts bulk WhatsApp sends. Base class loops.
 
@@ -703,29 +701,28 @@ dotnet add package RecurPixel.Notify.Slack
 ```json
 "Slack": {
   "WebhookUrl": "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXX",
-  "BotToken": "xoxb-xxxxxxxxxx"
+  "BotToken": "xoxb-xxxxxxxxxx",
+  "AllowDynamicOverrides": false,
+  "EnableStaticSsrfGuard": false,
+  "AllowPrivateNetworks": false
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
 | `WebhookUrl` | ✅* | Incoming webhook URL |
-| `BotToken` | ✅* | Bot token for Bot API (alternative to webhook) |
+| `BotToken` | ✅* | Bot token for `chat.postMessage` (alternative to webhook; target channel passed in `payload.To`) |
+| `AllowDynamicOverrides` | ❌ | Register without static credentials for per-call `ChannelOverrides` (default `false`) |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static `WebhookUrl` sends (default `false`; preserves corporate proxy compatibility) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback targets on dynamic overrides (default `false`) |
 
-*One of `WebhookUrl` or `BotToken` is required.
+*One of `WebhookUrl`, `BotToken`, or `AllowDynamicOverrides = true` is required.
 
-**Payload fields:** `Body` = message text. `Subject` = optional header block.
+**Payload fields:** `Body` = message text. `Subject` = optional header block (also included in top-level `text` fallback). `To` = channel ID when using `BotToken`.
 
-**Metadata keys:**
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = webhook URL or channel ID, `Credential` = bot token). Dynamic webhook URLs use the SSRF-guarded `slack:dynamic` client.
 
-| Key | Description |
-|---|---|
-| `channel` | Override the target channel (Bot API only) |
-| `icon_emoji` | Emoji to use as the bot avatar (e.g. `:robot_face:`) |
-| `username` | Override the bot display name |
-| `blocks` | JSON string of Slack Block Kit blocks |
-
-**Native bulk:** ❌ No — one message per webhook call. Base class loops.
+**Native bulk:** ❌ No — one message per API call. Base class loops.
 
 ---
 
@@ -737,24 +734,25 @@ dotnet add package RecurPixel.Notify.Discord
 
 ```json
 "Discord": {
-  "WebhookUrl": "https://discord.com/api/webhooks/000000000000000000/xxxxxxxxxxxx"
+  "WebhookUrl": "https://discord.com/api/webhooks/000000000000000000/xxxxxxxxxxxx",
+  "AllowDynamicOverrides": false,
+  "EnableStaticSsrfGuard": false,
+  "AllowPrivateNetworks": false
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
-| `WebhookUrl` | ✅ | Discord webhook URL |
+| `WebhookUrl` | ✅* | Discord webhook URL |
+| `AllowDynamicOverrides` | ❌ | Register without static `WebhookUrl` for per-call `ChannelOverrides` (default `false`) |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback targets on dynamic overrides (default `false`) |
 
-**Payload fields:** `Body` = message content. `Subject` = optional embed title.
+*`WebhookUrl` or `AllowDynamicOverrides = true` is required.
 
-**Metadata keys:**
+**Payload fields:** `Body` = message content (or embed description when `Subject` is set). `Subject` = optional embed title.
 
-| Key | Description |
-|---|---|
-| `username` | Override the webhook display name |
-| `avatar_url` | Override the webhook avatar image URL |
-| `tts` | `"true"` to send as text-to-speech |
-| `embeds` | JSON string of Discord embed objects |
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = Discord webhook URL via SSRF-guarded `discord:dynamic` client). Parses `X-RateLimit-Reset-After` / `retry_after` on `429`.
 
 **Native bulk:** ❌ No — one message per webhook call.
 
@@ -768,22 +766,57 @@ dotnet add package RecurPixel.Notify.Teams
 
 ```json
 "Teams": {
-  "WebhookUrl": "https://outlook.office.com/webhook/xxxxxxxx@xxxxxxxx/IncomingWebhook/xxxxxxxxxx/xxxxxxxxxx"
+  "WebhookUrl": "https://outlook.office.com/webhook/xxxxxxxx@xxxxxxxx/IncomingWebhook/xxxxxxxxxx/xxxxxxxxxx",
+  "AllowDynamicOverrides": false,
+  "EnableStaticSsrfGuard": false,
+  "AllowPrivateNetworks": false
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
-| `WebhookUrl` | ✅ | Incoming webhook connector URL |
+| `WebhookUrl` | ✅* | Incoming webhook or Power Automate Workflows URL |
+| `AllowDynamicOverrides` | ❌ | Register without static `WebhookUrl` for per-call `ChannelOverrides` (default `false`) |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback targets on dynamic overrides (default `false`) |
+
+*`WebhookUrl` or `AllowDynamicOverrides = true` is required.
 
 **Payload fields:** `Subject` = card title. `Body` = card text content.
 
-**Metadata keys:**
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = webhook URL via SSRF-guarded `teams:dynamic` client; `Properties["format"] = "adaptive_card"` sends a Power Automate AdaptiveCard 1.4 payload instead of legacy MessageCard). Redacts `sig=` query parameters from errors and recipients.
 
-| Key | Description |
-|---|---|
-| `theme_color` | Hex colour for the card accent bar (e.g. `0076D7`) |
-| `card_json` | Full Adaptive Card JSON string (overrides Subject/Body) |
+**Native bulk:** ❌ No — one message per webhook call.
+
+---
+
+### Google Chat
+
+```bash
+dotnet add package RecurPixel.Notify.GoogleChat
+```
+
+```json
+"GoogleChat": {
+  "WebhookUrl": "https://chat.googleapis.com/v1/spaces/AAA/messages?key=...&token=...",
+  "AllowDynamicOverrides": false,
+  "EnableStaticSsrfGuard": false,
+  "AllowPrivateNetworks": false
+}
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `WebhookUrl` | ✅* | Incoming webhook URL from Google Chat space settings |
+| `AllowDynamicOverrides` | ❌ | Register without static `WebhookUrl` for per-call `ChannelOverrides` (default `false`) |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback targets on dynamic overrides (default `false`) |
+
+*`WebhookUrl` or `AllowDynamicOverrides = true` is required.
+
+**Payload fields:** `Subject` + `Body` formatted into `text`.
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = webhook URL via SSRF-guarded `googlechat:dynamic` client). Supported `Properties`: `cardsV2` (JSON array), `threadKey` (serialized into `"thread": { "threadKey": "..." }`), and `messageReplyOption` (query parameter, e.g. `REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD`). Redacts `key=` and `token=` query secrets from `Recipient` and `Error`.
 
 **Native bulk:** ❌ No — one message per webhook call.
 
@@ -852,27 +885,26 @@ dotnet add package RecurPixel.Notify.Telegram
 ```json
 "Telegram": {
   "BotToken": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
-  "ChatId": "-1001234567890"
+  "ChatId": "-1001234567890",
+  "ParseMode": "HTML",
+  "AllowDynamicOverrides": false
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
-| `BotToken` | ✅ | Telegram Bot API token from @BotFather |
-| `ChatId` | ✅ | Default target chat/group/channel ID |
+| `BotToken` | ✅* | Telegram Bot API token from @BotFather (validated against `^\d+:[A-Za-z0-9_-]+$` and redacted from errors) |
+| `ChatId` | ❌ | Default target chat/group/channel ID (can be supplied per send via `payload.To` or `override.Destination`) |
+| `ParseMode` | ❌ | Optional `"HTML"` or `"MarkdownV2"` (`null` = plain text) |
+| `AllowDynamicOverrides` | ❌ | Register without static `BotToken` for per-call `ChannelOverrides` (default `false`) |
 
-**Payload fields:** `Body` = message text. HTML and Markdown supported via Metadata.
+*`BotToken` or `AllowDynamicOverrides = true` is required.
 
-**Metadata keys:**
+**Payload fields:** `To` = optional per-message chat ID override. `Subject` + `Body` = message text.
 
-| Key | Description |
-|---|---|
-| `chat_id` | Override the default `ChatId` for this message |
-| `parse_mode` | `"HTML"` or `"MarkdownV2"` |
-| `disable_notification` | `"true"` to send silently |
-| `reply_to_message_id` | Message ID to reply to |
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = chat ID, `Credential` = bot token, `Properties["parse_mode"]` = optional parse mode). Handles HTTP 200 `ok: false` errors and `parameters.retry_after`.
 
-**Native bulk:** ❌ No — per-user DMs loop. Channel broadcasts use a single `chat_id`.
+**Native bulk:** ❌ No — per-user DMs loop. Channel broadcasts use a single chat ID.
 
 ---
 
@@ -884,15 +916,13 @@ dotnet add package RecurPixel.Notify.Facebook
 
 ```json
 "Facebook": {
-  "PageAccessToken": "EAAxxxxxxxxxxxxx",
-  "ApiVersion": "v18.0"
+  "PageAccessToken": "EAAxxxxxxxxxxxxx"
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
 | `PageAccessToken` | ✅ | Facebook Page access token |
-| `ApiVersion` | ❌ | Graph API version (default: `v18.0`) |
 
 **Payload fields:** `To` = recipient's Facebook page-scoped user ID (PSID). `Body` = message text.
 
@@ -908,19 +938,17 @@ dotnet add package RecurPixel.Notify.Line
 
 ```json
 "Line": {
-  "ChannelAccessToken": "xxxxxxxxxx",
-  "ChannelSecret": "xxxxxxxxxx"
+  "ChannelAccessToken": "xxxxxxxxxx"
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
 | `ChannelAccessToken` | ✅ | LINE Messaging API channel access token |
-| `ChannelSecret` | ✅ | LINE channel secret |
 
 **Payload fields:** `To` = LINE user ID. `Body` = message text.
 
-**Native bulk:** ❌ No — per-user messages loop. Use LINE broadcast endpoint for channel-wide pushes via Metadata.
+**Native bulk:** ❌ No — per-user messages loop.
 
 ---
 
@@ -932,17 +960,17 @@ dotnet add package RecurPixel.Notify.Viber
 
 ```json
 "Viber": {
-  "AuthToken": "xxxxxxxxxx",
+  "BotAuthToken": "xxxxxxxxxx",
   "SenderName": "Your App",
-  "SenderAvatar": "https://yourapp.com/avatar.png"
+  "SenderAvatarUrl": "https://yourapp.com/avatar.png"
 }
 ```
 
 | Field | Required | Description |
 |---|---|---|
-| `AuthToken` | ✅ | Viber service auth token |
+| `BotAuthToken` | ✅ | Viber Bot Authentication Token from Viber Admin Panel |
 | `SenderName` | ✅ | Sender display name (max 28 characters) |
-| `SenderAvatar` | ❌ | URL to sender avatar image |
+| `SenderAvatarUrl` | ❌ | Optional URL to sender avatar image |
 
 **Payload fields:** `To` = Viber user ID. `Body` = message text.
 
@@ -958,30 +986,192 @@ dotnet add package RecurPixel.Notify.Viber
 dotnet add package RecurPixel.Notify.InApp
 ```
 
-The InApp channel does not call an external API. It calls your hook with the payload — you define what "in-app delivery" means for your system.
+The InApp channel does not call an external API and has no JSON config section. Register your delivery handler with `AddInAppChannel` **before** `AddRecurPixelNotify`:
+
+```csharp
+builder.Services.AddInAppChannel(opts =>
+    opts.UseHandler<IApplicationDbContext>(async (notification, db) =>
+    {
+        await db.InAppNotifications.AddAsync(new InAppNotification
+        {
+            UserId    = notification.UserId,
+            Title     = notification.Subject ?? string.Empty,
+            Body      = notification.Body,
+            CreatedAt = DateTime.UtcNow,
+            IsRead    = false
+        });
+        await db.SaveChangesAsync();
+        return new NotifyResult { Success = true };
+    }));
+```
+
+You own the schema, the table, and the read/unread logic. We invoke your handler.
+
+---
+
+## Webhooks & Ops Alerting
+
+### Webhook
+
+```bash
+dotnet add package RecurPixel.Notify.Webhook
+```
 
 ```json
-"InApp": {
-  "Enabled": true
+"Webhook": {
+  "Url": "https://hooks.example.com/events",
+  "SigningSecret": "whsec_current",
+  "PreviousSigningSecret": "whsec_previous",
+  "ContentType": "application/json",
+  "DeliveryIdHeaderName": "X-Notify-Delivery-Id",
+  "AllowDynamicOverrides": false,
+  "AllowPrivateNetworks": false,
+  "AllowHttp": false,
+  "TimeoutSeconds": 30
 }
 ```
 
-```csharp
-options.InApp.OnDeliver(async payload =>
-{
-    await db.InAppNotifications.AddAsync(new InAppNotification
-    {
-        UserId    = payload.Metadata.GetValueOrDefault("user_id")?.ToString(),
-        Title     = payload.Subject,
-        Body      = payload.Body,
-        CreatedAt = DateTime.UtcNow,
-        IsRead    = false
-    });
-    await db.SaveChangesAsync();
-});
+| Field | Required | Description |
+|---|---|---|
+| `Url` | ✅* | Default webhook URL (`https://` required unless `AllowHttp = true`) |
+| `SigningSecret` | ❌ | HMAC-SHA256 signing secret; signs `{unix_timestamp}.{raw_utf8_body}` into `X-Notify-Signature: v1=<hex>` |
+| `PreviousSigningSecret` | ❌ | Secondary signing secret for key rotation (emits `v1=<current>,v1=<previous>`) |
+| `ContentType` | ❌ | Request `Content-Type` media type (default: `application/json`) |
+| `DeliveryIdHeaderName` | ❌ | Idempotency header name (default: `X-Notify-Delivery-Id`) |
+| `AllowDynamicOverrides` | ❌ | Register without static `Url` for per-call `ChannelOverrides` (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback targets (default `false`; cloud metadata remains blocked) |
+| `AllowHttp` | ❌ | Allow plaintext `http://` URLs (default `false`) |
+| `TimeoutSeconds` | ❌ | HTTP timeout in seconds (default: `30`) |
+
+*`Url` or `AllowDynamicOverrides = true` is required.
+
+**Payload & headers:** Sends `payload.Body` verbatim as UTF-8 bytes. Sets `X-Notify-Delivery-Id` (stable across retries; caller-supplied via `Properties["delivery_id"]` or generated once by the Orchestrator), `X-Notify-Timestamp`, and `X-Notify-Signature` (regenerated fresh per attempt). DNS-resolved SSRF guard is always ON (`AllowAutoRedirect = false`, `UseProxy = false`, `UseCookies = false`, `AutomaticDecompression = None`).
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = target URL, `Credential` = signing secret; static signing secrets are never sent to a different dynamic origin). Supported `Properties`: `delivery_id`, `content_type`, `previous_signing_secret`, `header:<Name>` (custom request headers; reserved headers rejected).
+
+**Native bulk:** ❌ No — one HTTP request per payload. Base class loops.
+
+---
+
+### PagerDuty
+
+```bash
+dotnet add package RecurPixel.Notify.PagerDuty
 ```
 
-You own the schema, the table, and the read/unread logic. We call your hook.
+```json
+"PagerDuty": {
+  "RoutingKey": "32-char-integration-key",
+  "Region": "us",
+  "DefaultSeverity": "error",
+  "DefaultSource": "RecurPixel.Notify",
+  "AllowDynamicOverrides": false
+}
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `RoutingKey` | ✅* | 32-character PagerDuty Events API v2 routing / integration key |
+| `Region` | ❌ | `"us"` (default, `events.pagerduty.com`) or `"eu"` (`events.eu.pagerduty.com`) |
+| `BaseUrl` | ❌ | Optional explicit enqueue endpoint URL (overrides `Region`) |
+| `DefaultSeverity` | ❌ | Default severity: `critical`, `error` (default), `warning`, `info` |
+| `DefaultSource` | ❌ | Default `payload.source` when `payload.To` and `Properties["source"]` are empty |
+| `AllowDynamicOverrides` | ❌ | Register without static `RoutingKey` for per-call `ChannelOverrides` (default `false`) |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static endpoint sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback custom `Destination` URLs (default `false`) |
+
+*`RoutingKey` or `AllowDynamicOverrides = true` is required.
+
+**Payload fields:** `Subject` = event `summary` (fallback to `Body`). `To` = optional `payload.source`. HTTP `202 Accepted` is treated as success and captures `dedup_key` in `NotifyResult.ProviderId`. Redacts `routing_key` from errors.
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = optional custom endpoint URL via SSRF-guarded `pagerduty:dynamic` client, `Credential` = `routing_key`; static `RoutingKey` is not sent to a different dynamic origin). Supported `Properties`: `event_action` (`trigger`/`acknowledge`/`resolve`), `dedup_key` (or `delivery_id`, max 255 chars), `severity`, `source`, `component`, `group`, `class`.
+
+**Native bulk:** ❌ No — one event per API call. Base class loops.
+
+---
+
+### ntfy
+
+```bash
+dotnet add package RecurPixel.Notify.Ntfy
+```
+
+```json
+"Ntfy": {
+  "BaseUrl": "https://ntfy.sh",
+  "Topic": "ops-alerts",
+  "AccessToken": "tk_optional",
+  "Priority": "default",
+  "Tags": "bell",
+  "Markdown": false,
+  "AllowDynamicOverrides": false,
+  "AllowPrivateNetworks": false,
+  "AllowHttp": false
+}
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `BaseUrl` | ❌ | ntfy server base URL (default: `https://ntfy.sh`) |
+| `Topic` | ✅* | Default topic name (validated against `/`, `..`, `?`, `#`, whitespace) |
+| `AccessToken` | ❌ | Optional Bearer token (`Authorization: Bearer ...`) |
+| `Username` / `Password` | ❌ | Optional Basic auth credentials |
+| `Priority` | ❌ | `1`–`5` or `min`/`low`/`default`/`high`/`max` |
+| `Tags` | ❌ | Comma-separated tags or emoji shortcodes |
+| `ClickUrl` | ❌ | URL opened when tapping the notification |
+| `Markdown` | ❌ | Enable Markdown rendering (`Markdown: yes`) |
+| `AllowDynamicOverrides` | ❌ | Register without static `Topic`/credentials (default `false`) |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static server sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback self-hosted servers on dynamic overrides (default `false`) |
+| `AllowHttp` | ❌ | Allow plaintext `http://` URLs on dynamic overrides (default `false`) |
+
+*`Topic`, auth credentials, custom `BaseUrl`, or `AllowDynamicOverrides = true` is required.
+
+**Payload fields:** `Body` = UTF-8 message body. `Subject` = `Title` header (non-ASCII automatically RFC 2047 UTF-8 encoded). `To` = optional per-send topic name. Captures ntfy message `id` in `NotifyResult.ProviderId`.
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = topic name or full `https://server/topic` URL via SSRF-guarded `ntfy:dynamic` client, `Credential` = Bearer token or `user:pass` Basic auth; static credentials are not sent to a different dynamic origin). Supported `Properties`: `priority`, `tags`, `click`, `markdown`, `title`.
+
+**Native bulk:** ❌ No — one HTTP request per message. Base class loops.
+
+---
+
+### Pushover
+
+```bash
+dotnet add package RecurPixel.Notify.Pushover
+```
+
+```json
+"Pushover": {
+  "Token": "a-app-token",
+  "UserKey": "u-user-key",
+  "Priority": 0,
+  "RetrySeconds": 60,
+  "ExpireSeconds": 3600,
+  "Sound": "pushover",
+  "AllowDynamicOverrides": false
+}
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `Token` | ✅* | Pushover application API token |
+| `UserKey` | ❌ | Default user/group key (can be supplied via `payload.To` or `override.Destination`) |
+| `Device` | ❌ | Optional target device name |
+| `Priority` | ❌ | `-2` to `2` (`2` = emergency; requires `RetrySeconds >= 30` and `ExpireSeconds <= 10800`) |
+| `RetrySeconds` | ❌ | Emergency retry interval in seconds (min `30`, default `60`) |
+| `ExpireSeconds` | ❌ | Emergency expiration in seconds (max `10800`, default `3600`) |
+| `Sound` | ❌ | Notification sound name |
+| `Url` / `UrlTitle` | ❌ | Optional supplementary URL and display title |
+| `AllowDynamicOverrides` | ❌ | Register without static `Token` for per-call `ChannelOverrides` (default `false`) |
+
+*`Token` or `AllowDynamicOverrides = true` is required.
+
+**Payload fields:** `To` = user/group key (overrides `UserKey`). `Subject` = `title`. `Body` = `message`. Validates JSON `status == 1` even on HTTP 200, captures `request` in `NotifyResult.ProviderId`, parses `X-Limit-App-Reset` into `RetryAfter`, and redacts `token` and `user` from errors.
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = user/group key, `Credential` = application token). Supported `Properties`: `priority`, `retry`, `expire`, `sound`, `url`, `url_title`, `device`.
+
+**Native bulk:** ❌ No — one message per API call. Base class loops.
 
 ---
 
@@ -1001,7 +1191,7 @@ You own the schema, the table, and the read/unread logic. We call your hook.
 | SMS | AwsSns | ✅ | Topic publish |
 | SMS | AzureCommSms | ✅ | 100/call |
 | SMS | Sinch | ✅ | Batch SMS API |
-| SMS | MSG91 | ✅ | Batch SMS API |
+| SMS | MSG91 | ❌ | Loop |
 | SMS | Plivo | ❌ | Loop |
 | SMS | MessageBird | ❌ | Loop |
 | Push | FCM | ✅ | 500 tokens/call |
@@ -1014,9 +1204,14 @@ You own the schema, the table, and the read/unread logic. We call your hook.
 | Teams | — | ❌ | Loop |
 | Mattermost | — | ❌ | Loop |
 | Rocket.Chat | — | ❌ | Loop |
+| Google Chat | — | ❌ | Loop |
 | Telegram | — | ❌ | Loop (DMs) |
 | Facebook | — | ❌ | Loop |
 | LINE | — | ❌ | Loop |
 | Viber | — | ❌ | Loop |
+| Webhook | — | ❌ | Loop |
+| PagerDuty | — | ❌ | Loop |
+| ntfy | — | ❌ | Loop |
+| Pushover | — | ❌ | Loop |
 
 Adapters without native bulk use the base class loop with a configurable concurrency cap (default: 10 concurrent). Configure via `BulkOptions.ConcurrencyLimit` in `appsettings.json`.

@@ -32,7 +32,7 @@ jobs:
       - name: Pack NuGet packages
         run: |
           mkdir -p ./nupkgs
-          dotnet pack --configuration Release --no-restore --output ./nupkgs
+          dotnet pack --configuration Release --no-restore -p:EnableBaselineValidation=true --output ./nupkgs
 
       - name: Push packages in dependency order (with indexing waits)
         env:
@@ -88,7 +88,13 @@ jobs:
             "RecurPixel.Notify.Viber"
             "RecurPixel.Notify.Mattermost"
             "RecurPixel.Notify.RocketChat"
+            "RecurPixel.Notify.GoogleChat"
             "RecurPixel.Notify.InApp"
+            "RecurPixel.Notify.Webhook"
+            "RecurPixel.Notify.PagerDuty"
+            "RecurPixel.Notify.Ntfy"
+            "RecurPixel.Notify.Pushover"
+            "RecurPixel.Notify.OpenTelemetry"
             "RecurPixel.Notify.Dashboard"
           )
 
@@ -177,6 +183,6 @@ jobs:
           echo ""
           echo "📦 Release Summary:"
           echo "  Version: ${{ github.event.release.tag_name }}"
-          echo "  Packages: 39 total (6 tiers)"
+          echo "  Packages: 45 total (6 tiers)"
           echo "  GitHub: https://github.com/${{ github.repository }}/releases/tag/${{ github.event.release.tag_name }}"
           echo "  NuGet: https://www.nuget.org/packages?q=RecurPixel.Notify"

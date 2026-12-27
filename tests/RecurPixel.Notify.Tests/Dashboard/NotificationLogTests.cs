@@ -86,6 +86,37 @@ public class NotificationLogTests
         Assert.Equal("Connection refused", log.Error);
     }
 
+    [Fact]
+    public void FromResult_LongErrorAndFields_TruncatedToColumnLimits()
+    {
+        var result = new NotifyResult
+        {
+            Success       = false,
+            Channel       = new string('c', 100),
+            Provider      = new string('p', 100),
+            Recipient     = new string('r', 1000),
+            Subject       = new string('s', 1000),
+            EventName     = new string('e', 500),
+            ProviderId    = new string('i', 500),
+            Error         = new string('x', 4096),
+            BulkBatchId   = new string('b', 100),
+            NamedProvider = new string('n', 300),
+            SentAt        = DateTime.UtcNow
+        };
+
+        var log = NotificationLog.FromResult(result);
+
+        Assert.Equal(50,   log.Channel.Length);
+        Assert.Equal(50,   log.Provider.Length);
+        Assert.Equal(500,  log.Recipient.Length);
+        Assert.Equal(500,  log.Subject!.Length);
+        Assert.Equal(200,  log.EventName!.Length);
+        Assert.Equal(200,  log.ProviderId!.Length);
+        Assert.Equal(2000, log.Error!.Length);
+        Assert.Equal(50,   log.BulkBatchId!.Length);
+        Assert.Equal(100,  log.NamedProvider!.Length);
+    }
+
     // ── NotificationLogStats ──────────────────────────────────────────────────
 
     [Theory]

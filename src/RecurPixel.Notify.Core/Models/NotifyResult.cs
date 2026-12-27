@@ -83,4 +83,21 @@ public class NotifyResult
     /// Stored in the dashboard log so operators can identify what was sent without reading the body.
     /// </summary>
     public string? Subject { get; set; }
+
+    /// <summary>
+    /// Structured classification of a delivery failure.
+    /// Null on success or when emitted by adapters that do not classify failures.
+    /// </summary>
+    public FailureKind? FailureKind { get; set; }
+
+    /// <summary>
+    /// Optional provider-supplied retry delay (for example, parsed from an HTTP <c>Retry-After</c> header).
+    /// Populated when <see cref="FailureKind"/> is <see cref="RecurPixel.Notify.FailureKind.RateLimited"/>.
+    /// </summary>
+    public TimeSpan? RetryAfter { get; set; }
+
+    /// <summary>
+    /// Optional downstream HTTP status code returned by the provider.
+    /// </summary>
+    public int? StatusCode { get; set; }
 }

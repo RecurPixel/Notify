@@ -86,6 +86,10 @@ tr.bmrow:last-child td{border-bottom:1px solid #f3f4f6}
         <option value="teams">Teams</option><option value="telegram">Telegram</option>
         <option value="facebook">Facebook</option><option value="line">Line</option>
         <option value="viber">Viber</option><option value="inapp">In-App</option>
+        <option value="mattermost">Mattermost</option><option value="rocketchat">Rocket.Chat</option>
+        <option value="googlechat">Google Chat</option><option value="webhook">Webhook</option>
+        <option value="pagerduty">PagerDuty</option><option value="ntfy">ntfy</option>
+        <option value="pushover">Pushover</option>
       </select>
     </div>
     <div class="fg"><label>Status</label>
@@ -296,7 +300,7 @@ function fmtTime(iso){
 }
 function esc(s){
   if(s==null)return '';
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 loadStats();

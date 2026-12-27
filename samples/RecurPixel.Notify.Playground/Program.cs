@@ -14,7 +14,11 @@
 //   Email will retry 3× (watch console), then fall back to InApp.
 //   Restart Mailpit to resume normal delivery.
 
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 using RecurPixel.Notify;
 using RecurPixel.Notify.Configuration;
 using RecurPixel.Notify.Dashboard.EfCore;
@@ -34,8 +38,31 @@ var msg91Sender = cfg["Playground:Msg91:SenderId"] ?? "NOTIFY";
 var msg91WaNum = cfg["Playground:Msg91:IntegratedNumber"] ?? "";
 var msg91WaNs = cfg["Playground:Msg91:Namespace"] ?? "";
 
+var webhookUrl = cfg["Playground:Webhook:Url"];
+var webhookSecret = cfg["Playground:Webhook:SigningSecret"];
+var googleChatUrl = cfg["Playground:GoogleChat:WebhookUrl"];
+var pagerDutyKey = cfg["Playground:PagerDuty:RoutingKey"];
+var pagerDutyRegion = cfg["Playground:PagerDuty:Region"] ?? "us";
+var ntfyBaseUrl = cfg["Playground:Ntfy:BaseUrl"] ?? "https://ntfy.sh";
+var ntfyTopic = cfg["Playground:Ntfy:Topic"];
+var pushoverToken = cfg["Playground:Pushover:Token"];
+var pushoverUser = cfg["Playground:Pushover:UserKey"];
+
 var hasSms = !string.IsNullOrWhiteSpace(msg91Key);
 var hasWa = !string.IsNullOrWhiteSpace(msg91Key) && !string.IsNullOrWhiteSpace(msg91WaNum);
+
+// ── OpenTelemetry (native ActivitySource/Meter + optional package) ────────────
+var exportedSpans = new List<Activity>();
+var spanLock = new object();
+using var tracerProvider = Sdk.CreateTracerProviderBuilder()
+    .AddRecurPixelNotifyInstrumentation()
+    .AddInMemoryExporter(exportedSpans)
+    .Build();
+using var meterProvider = Sdk.CreateMeterProviderBuilder()
+    .AddRecurPixelNotifyInstrumentation()
+    .Build();
+builder.Services.AddSingleton(tracerProvider);
+builder.Services.AddSingleton(meterProvider);
 
 // ── InApp: register BEFORE AddRecurPixelNotify ────────────────────────────────
 // InAppRegistrar uses TryAddSingleton — registering here first means our handler
@@ -93,12 +120,48 @@ builder.Services.AddRecurPixelNotify(
                 }
             };
 
-        // Global retry: 3 attempts, 500 ms base, exponential back-off
+        // v0.4.0 pure-HTTP adapters (dynamic overrides enabled by default)
+        options.Webhook = new WebhookOptions
+        {
+            Url = string.IsNullOrWhiteSpace(webhookUrl) ? null : webhookUrl,
+            SigningSecret = string.IsNullOrWhiteSpace(webhookSecret) ? null : webhookSecret,
+            AllowDynamicOverrides = true
+        };
+
+        options.GoogleChat = new GoogleChatOptions
+        {
+            WebhookUrl = string.IsNullOrWhiteSpace(googleChatUrl) ? null : googleChatUrl,
+            AllowDynamicOverrides = true
+        };
+
+        options.PagerDuty = new PagerDutyOptions
+        {
+            RoutingKey = string.IsNullOrWhiteSpace(pagerDutyKey) ? null : pagerDutyKey,
+            Region = pagerDutyRegion,
+            AllowDynamicOverrides = true
+        };
+
+        options.Ntfy = new NtfyOptions
+        {
+            BaseUrl = ntfyBaseUrl,
+            Topic = string.IsNullOrWhiteSpace(ntfyTopic) ? null : ntfyTopic,
+            AllowDynamicOverrides = true
+        };
+
+        options.Pushover = new PushoverOptions
+        {
+            Token = string.IsNullOrWhiteSpace(pushoverToken) ? null : pushoverToken,
+            UserKey = string.IsNullOrWhiteSpace(pushoverUser) ? null : pushoverUser,
+            AllowDynamicOverrides = true
+        };
+
+        // Global retry: 3 attempts, 500 ms base, exponential back-off capped at 10 s
         options.Retry = new RetryOptions
         {
             MaxAttempts = 3,
             DelayMs = 500,
-            ExponentialBackoff = true
+            ExponentialBackoff = true,
+            MaxDelayMs = 10_000
         };
     },
     orchestrator =>
@@ -139,6 +202,27 @@ builder.Services.AddRecurPixelNotify(
             orchestrator.DefineEvent("msg91.whatsapp", e => e
                 .UseChannels("whatsapp"));
 
+        // 8-12. v0.4.0 pure-HTTP channels with dynamic overrides and RetryOptions.MaxDelayMs
+        orchestrator.DefineEvent("webhook.event", e => e
+            .UseChannels("webhook")
+            .WithRetry(3, 500, exponentialBackoff: true, maxDelayMs: 10_000));
+
+        orchestrator.DefineEvent("googlechat.alert", e => e
+            .UseChannels("googlechat")
+            .WithRetry(3, 500, exponentialBackoff: true, maxDelayMs: 10_000));
+
+        orchestrator.DefineEvent("pagerduty.incident", e => e
+            .UseChannels("pagerduty")
+            .WithRetry(3, 500, exponentialBackoff: true, maxDelayMs: 10_000));
+
+        orchestrator.DefineEvent("ntfy.push", e => e
+            .UseChannels("ntfy")
+            .WithRetry(3, 500, exponentialBackoff: true, maxDelayMs: 10_000));
+
+        orchestrator.DefineEvent("pushover.alert", e => e
+            .UseChannels("pushover")
+            .WithRetry(3, 500, exponentialBackoff: true, maxDelayMs: 10_000));
+
         // ── OnDelivery hook ───────────────────────────────────────────────────
         // Fires once per NotifyResult — after every send attempt, success or failure.
         // The Dashboard observer also fires here (registered separately below).
@@ -146,11 +230,13 @@ builder.Services.AddRecurPixelNotify(
         {
             var icon = result.Success ? "✓" : "✗";
             var fallback = result.UsedFallback ? " [FALLBACK]" : "";
+            var detail = result.Success
+                ? $" id={result.ProviderId} status={result.StatusCode}"
+                : $" kind={result.FailureKind} status={result.StatusCode} retryAfter={result.RetryAfter?.TotalSeconds}s ERROR: {result.Error}";
             Console.WriteLine(
                 $"  [Delivery {icon}]{fallback} event={result.EventName}" +
                 $" channel={result.Channel}/{result.Provider}" +
-                $" to={result.Recipient}" +
-                (result.Success ? "" : $" ERROR: {result.Error}"));
+                $" to={result.Recipient}{detail}");
             return Task.CompletedTask;
         });
     });
@@ -161,7 +247,7 @@ builder.Services.AddRecurPixelNotify(
 builder.Services.AddNotifyDashboard(opts =>
 {
     opts.RoutePrefix = "notify-dashboard";
-    opts.PageTitle = "RecurPixel Playground V1";
+    opts.PageTitle = "RecurPixel Playground";
     // RequireRole / PolicyName left null → open for local dev (startup warning expected in prod)
 });
 
@@ -308,6 +394,192 @@ if (hasWa)
     .WithSummary("WhatsApp via MSG91 — requires AuthKey + IntegratedNumber in appsettings.json");
 }
 
+// 8. Webhook (v0.4.0 — HMAC-SHA256 + SSRF guard + dynamic override)
+app.MapPost("/notify/webhook", async (WebhookRequest req, INotifyService notify) =>
+{
+    var ctx = new NotifyContext
+    {
+        Channels = { ["webhook"] = new NotificationPayload { Body = req.Body } }
+    };
+    if (!string.IsNullOrWhiteSpace(req.Url) ||
+        !string.IsNullOrWhiteSpace(req.SigningSecret) ||
+        !string.IsNullOrWhiteSpace(req.DeliveryId))
+    {
+        var props = new Dictionary<string, string>();
+        if (!string.IsNullOrWhiteSpace(req.DeliveryId))
+            props["delivery_id"] = req.DeliveryId;
+
+        ctx.ChannelOverrides = new Dictionary<string, NotificationChannelOverride>
+        {
+            ["webhook"] = new NotificationChannelOverride
+            {
+                Destination = req.Url,
+                Credential = req.SigningSecret,
+                Properties = props.Count > 0 ? props : null
+            }
+        };
+    }
+
+    var result = await notify.TriggerAsync("webhook.event", ctx);
+    return Results.Ok(Summarize(result));
+})
+.WithTags("v0.4.0")
+.WithSummary("Outbound webhook with optional dynamic URL, HMAC signing secret, and delivery_id");
+
+// 9. Google Chat (v0.4.0 — incoming webhook + threadKey + dynamic override)
+app.MapPost("/notify/googlechat", async (GoogleChatRequest req, INotifyService notify) =>
+{
+    var ctx = new NotifyContext
+    {
+        Channels = { ["googlechat"] = new NotificationPayload { Subject = req.Subject, Body = req.Body } }
+    };
+    if (!string.IsNullOrWhiteSpace(req.WebhookUrl) || !string.IsNullOrWhiteSpace(req.ThreadKey))
+    {
+        var props = new Dictionary<string, string>();
+        if (!string.IsNullOrWhiteSpace(req.ThreadKey))
+            props["threadKey"] = req.ThreadKey;
+
+        ctx.ChannelOverrides = new Dictionary<string, NotificationChannelOverride>
+        {
+            ["googlechat"] = new NotificationChannelOverride
+            {
+                Destination = req.WebhookUrl,
+                Properties = props.Count > 0 ? props : null
+            }
+        };
+    }
+
+    var result = await notify.TriggerAsync("googlechat.alert", ctx);
+    return Results.Ok(Summarize(result));
+})
+.WithTags("v0.4.0")
+.WithSummary("Google Chat incoming webhook with optional dynamic URL and threadKey");
+
+// 10. PagerDuty (v0.4.0 — Events API v2 + dynamic override)
+app.MapPost("/notify/pagerduty", async (PagerDutyRequest req, INotifyService notify) =>
+{
+    var ctx = new NotifyContext
+    {
+        Channels = { ["pagerduty"] = new NotificationPayload { Subject = req.Subject, Body = req.Body } }
+    };
+    if (!string.IsNullOrWhiteSpace(req.RoutingKey) ||
+        !string.IsNullOrWhiteSpace(req.EventAction) ||
+        !string.IsNullOrWhiteSpace(req.Severity) ||
+        !string.IsNullOrWhiteSpace(req.DedupKey))
+    {
+        var props = new Dictionary<string, string>();
+        if (!string.IsNullOrWhiteSpace(req.EventAction)) props["event_action"] = req.EventAction;
+        if (!string.IsNullOrWhiteSpace(req.Severity)) props["severity"] = req.Severity;
+        if (!string.IsNullOrWhiteSpace(req.DedupKey)) props["dedup_key"] = req.DedupKey;
+
+        ctx.ChannelOverrides = new Dictionary<string, NotificationChannelOverride>
+        {
+            ["pagerduty"] = new NotificationChannelOverride
+            {
+                Credential = req.RoutingKey,
+                Properties = props.Count > 0 ? props : null
+            }
+        };
+    }
+
+    var result = await notify.TriggerAsync("pagerduty.incident", ctx);
+    return Results.Ok(Summarize(result));
+})
+.WithTags("v0.4.0")
+.WithSummary("PagerDuty Events API v2 (trigger/acknowledge/resolve)");
+
+// 11. ntfy (v0.4.0 — ntfy.sh or self-hosted + dynamic override)
+app.MapPost("/notify/ntfy", async (NtfyRequest req, INotifyService notify) =>
+{
+    var ctx = new NotifyContext
+    {
+        Channels = { ["ntfy"] = new NotificationPayload { Subject = req.Subject, Body = req.Body } }
+    };
+    if (!string.IsNullOrWhiteSpace(req.Destination) ||
+        !string.IsNullOrWhiteSpace(req.Priority) ||
+        !string.IsNullOrWhiteSpace(req.Tags) ||
+        !string.IsNullOrWhiteSpace(req.Click) ||
+        req.Markdown.HasValue)
+    {
+        var props = new Dictionary<string, string>();
+        if (!string.IsNullOrWhiteSpace(req.Priority)) props["priority"] = req.Priority;
+        if (!string.IsNullOrWhiteSpace(req.Tags)) props["tags"] = req.Tags;
+        if (!string.IsNullOrWhiteSpace(req.Click)) props["click"] = req.Click;
+        if (req.Markdown.HasValue) props["markdown"] = req.Markdown.Value ? "true" : "false";
+
+        ctx.ChannelOverrides = new Dictionary<string, NotificationChannelOverride>
+        {
+            ["ntfy"] = new NotificationChannelOverride
+            {
+                Destination = req.Destination,
+                Properties = props.Count > 0 ? props : null
+            }
+        };
+    }
+
+    var result = await notify.TriggerAsync("ntfy.push", ctx);
+    return Results.Ok(Summarize(result));
+})
+.WithTags("v0.4.0")
+.WithSummary("ntfy push notification (topic name or full URL)");
+
+// 12. Pushover (v0.4.0 — Messages API + dynamic override)
+app.MapPost("/notify/pushover", async (PushoverRequest req, INotifyService notify) =>
+{
+    var ctx = new NotifyContext
+    {
+        Channels = { ["pushover"] = new NotificationPayload { To = req.UserKey ?? string.Empty, Subject = req.Subject, Body = req.Body } }
+    };
+    if (!string.IsNullOrWhiteSpace(req.Token) ||
+        !string.IsNullOrWhiteSpace(req.UserKey) ||
+        req.Priority.HasValue)
+    {
+        var props = new Dictionary<string, string>();
+        if (req.Priority.HasValue) props["priority"] = req.Priority.Value.ToString();
+
+        ctx.ChannelOverrides = new Dictionary<string, NotificationChannelOverride>
+        {
+            ["pushover"] = new NotificationChannelOverride
+            {
+                Destination = req.UserKey,
+                Credential = req.Token,
+                Properties = props.Count > 0 ? props : null
+            }
+        };
+    }
+
+    var result = await notify.TriggerAsync("pushover.alert", ctx);
+    return Results.Ok(Summarize(result));
+})
+.WithTags("v0.4.0")
+.WithSummary("Pushover Messages API notification");
+
+// 13. OpenTelemetry spans snapshot
+app.MapGet("/notify/telemetry", () =>
+{
+    tracerProvider.ForceFlush();
+    object[] spans;
+    lock (spanLock)
+    {
+        spans = exportedSpans
+            .TakeLast(50)
+            .Select(a => (object)new
+            {
+                a.DisplayName,
+                Channel = a.GetTagItem("notify.channel"),
+                Provider = a.GetTagItem("notify.provider"),
+                EventName = a.GetTagItem("notify.event_name"),
+                Success = a.GetTagItem("notify.success"),
+                FailureKind = a.GetTagItem("notify.failure_kind"),
+                RecipientHash = a.GetTagItem("notify.recipient_hash")
+            })
+            .ToArray();
+    }
+    return Results.Ok(spans);
+})
+.WithTags("v0.4.0")
+.WithSummary("Recent OpenTelemetry notify.* spans captured in-memory");
+
 Console.WriteLine();
 Console.WriteLine("RecurPixel.Notify Playground running.");
 Console.WriteLine($"  Swagger:          http://localhost:5100/swagger");
@@ -330,8 +602,12 @@ static object Summarize(TriggerResult r) => new
         c.Channel,
         c.Provider,
         c.Success,
+        c.ProviderId,
         c.Recipient,
         c.UsedFallback,
+        FailureKind = c.FailureKind?.ToString(),
+        c.StatusCode,
+        RetryAfterSeconds = c.RetryAfter?.TotalSeconds,
         c.Error,
         c.EventName,
         c.BulkBatchId,
@@ -371,3 +647,8 @@ static object SummarizeBulk(BulkTriggerResult r)
 record SendRequest(string To, string Subject, string Body);
 record BulkSendRequest(string[] Recipients, string Subject, string Body);
 record PhoneRequest(string Phone, string Body);
+record WebhookRequest(string Body, string? Url = null, string? SigningSecret = null, string? DeliveryId = null);
+record GoogleChatRequest(string Subject, string Body, string? WebhookUrl = null, string? ThreadKey = null);
+record PagerDutyRequest(string Subject, string Body, string? RoutingKey = null, string? EventAction = null, string? Severity = null, string? DedupKey = null);
+record NtfyRequest(string Subject, string Body, string? Destination = null, string? Priority = null, string? Tags = null, string? Click = null, bool? Markdown = null);
+record PushoverRequest(string Subject, string Body, string? Token = null, string? UserKey = null, int? Priority = null);

@@ -4,6 +4,7 @@
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <IsPackable>true</IsPackable>
+    <EnablePackageValidation>false</EnablePackageValidation>
     <NoWarn>$(NoWarn);NU5128</NoWarn>
     <Description>Full SDK meta-package for RecurPixel.Notify. Includes Core, Orchestrator, and all available notification adapters across Email, SMS, Push, WhatsApp, Chat, and Social channels.</Description>
   </PropertyGroup>
@@ -64,11 +65,16 @@
     <ProjectReference Include="..\RecurPixel.Notify.Viber\RecurPixel.Notify.Viber.csproj" />
     <ProjectReference Include="..\RecurPixel.Notify.Mattermost\RecurPixel.Notify.Mattermost.csproj" />
     <ProjectReference Include="..\RecurPixel.Notify.RocketChat\RecurPixel.Notify.RocketChat.csproj" />
+    <ProjectReference Include="..\RecurPixel.Notify.GoogleChat\RecurPixel.Notify.GoogleChat.csproj" />
   </ItemGroup>
 
   <!-- Other adapters -->
   <ItemGroup>
     <ProjectReference Include="..\RecurPixel.Notify.InApp\RecurPixel.Notify.InApp.csproj" />
+    <ProjectReference Include="..\RecurPixel.Notify.Webhook\RecurPixel.Notify.Webhook.csproj" />
+    <ProjectReference Include="..\RecurPixel.Notify.PagerDuty\RecurPixel.Notify.PagerDuty.csproj" />
+    <ProjectReference Include="..\RecurPixel.Notify.Ntfy\RecurPixel.Notify.Ntfy.csproj" />
+    <ProjectReference Include="..\RecurPixel.Notify.Pushover\RecurPixel.Notify.Pushover.csproj" />
   </ItemGroup>
 
   <!-- Dashboard -->

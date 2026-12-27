@@ -34,8 +34,8 @@ jobs:
           dotnet pack --configuration Release --no-restore --output ./nupkgs
           pkg_count=$(ls ./nupkgs/*.nupkg | wc -l)
           echo "Packed $pkg_count .nupkg files"
-          if [ "$pkg_count" -lt 39 ]; then
-            echo "❌ Expected at least 39 packages, got $pkg_count"
+          if [ "$pkg_count" -lt 45 ]; then
+            echo "❌ Expected at least 45 packages, got $pkg_count"
             exit 1
           fi
           echo "✅ All packages packed"

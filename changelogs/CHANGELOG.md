@@ -4,6 +4,54 @@ All notable changes to RecurPixel.Notify will be documented here.
 
 ---
 
+## [0.4.0] — December 2026
+
+### New Packages
+
+- `RecurPixel.Notify.Webhook` — outbound webhook adapter with verbatim UTF-8 body delivery, HMAC-SHA256 (`v1=<hex>` over `{ts}.{rawBody}` + key rotation), stable `X-Notify-Delivery-Id`, 4 KB bounded error snippets, and DNS-resolved SSRF protection (included in `RecurPixel.Notify.Sdk`).
+- `RecurPixel.Notify.GoogleChat` — Google Chat incoming webhook adapter (`text`, `cardsV2`, `threadKey`, split static/dynamic SSRF clients, `key=`/`token=` redaction; included in `RecurPixel.Notify.Sdk`).
+- `RecurPixel.Notify.PagerDuty` — PagerDuty Events API v2 adapter (`us`/`eu` endpoints, `trigger`/`acknowledge`/`resolve`, `dedup_key` correlation, `routing_key` redaction; included in `RecurPixel.Notify.Sdk`).
+- `RecurPixel.Notify.Ntfy` — ntfy (`ntfy.sh` and self-hosted) adapter with headers (`Title`, `Priority`, `Tags`, `Click`, `Markdown`), Bearer/Basic auth, topic validation, split static/dynamic SSRF clients (included in `RecurPixel.Notify.Sdk`).
+- `RecurPixel.Notify.Pushover` — Pushover Messages API adapter (`priority -2..2` with emergency `retry`/`expire`, `sound`, `url`, `url_title`, `device`, JSON `status == 1` validation, `token`/`user` redaction; included in `RecurPixel.Notify.Sdk`).
+- `RecurPixel.Notify.OpenTelemetry` — optional `AddRecurPixelNotifyInstrumentation()` extensions for `TracerProviderBuilder` and `MeterProviderBuilder` (standalone; not included in `RecurPixel.Notify.Sdk`).
+
+### Additive Public API (`RecurPixel.Notify.Core`)
+
+- `FailureKind` enum (`Unknown`, `Transient`, `RateLimited`, `Terminal`, `InvalidPayload`)
+- `NotificationChannelOverride` (`Destination`, `Credential`, `Properties`)
+- `IDynamicNotificationChannel : INotificationChannel`
+- `NotifyResult`: `FailureKind?`, `TimeSpan? RetryAfter`, `int? StatusCode` (`{ get; set; }`)
+- `NotifyContext`: `Dictionary<string, NotificationChannelOverride>? ChannelOverrides` (`{ get; set; }`)
+- `RetryOptions`: `MaxDelayMs` (default `30000`)
+- `NotifyOptions`: `WebhookOptions? Webhook`, `GoogleChatOptions? GoogleChat`, `PagerDutyOptions? PagerDuty`, `NtfyOptions? Ntfy`, `PushoverOptions? Pushover`
+- `WebhookOptions`, `GoogleChatOptions`, `PagerDutyOptions`, `NtfyOptions`, `PushoverOptions`, and opt-in dynamic/SSRF flags on `SlackOptions`, `DiscordOptions`, `TeamsOptions`, `TelegramOptions`
+- `NotifyDiagnostics.ActivitySourceName` and `NotifyDiagnostics.MeterName` (`"RecurPixel.Notify"`)
+- Parameterless `AddSlackChannel()`, `AddDiscordChannel()`, `AddTeamsChannel()`, `AddTelegramChannel()`, `AddWebhookChannel()`, `AddGoogleChatChannel()`, `AddPagerDutyChannel()`, `AddNtfyChannel()`, `AddPushoverChannel()` overloads and `ConfigureRecurPixelSsrfGuard()`
+
+### Orchestrator & Telemetry
+
+- Case-insensitive `ChannelOverrides` lookup across primary and fallback dispatch; fail-closed (`FailureKind.InvalidPayload`) when targeting non-dynamic adapters.
+- `RoutingChannel` implements `IDynamicNotificationChannel`.
+- Structured retry policy: retries `Transient`, `RateLimited` (clamped / short-circuited if `RetryAfter > MaxDelayMs`), and `null`/`Unknown`; short-circuits retries and advances fallback immediately on `Terminal` and `InvalidPayload`.
+- Stable `delivery_id` generated once before retries on `webhook` when not supplied by caller.
+- Native BCL `ActivitySource("RecurPixel.Notify")` and `Meter("RecurPixel.Notify")` with PII-safe `notify.recipient_hash` on spans only and bounded metric tags.
+- Security note: hosts enabling OpenTelemetry `AddHttpClientInstrumentation()` should scrub `url.full` so Telegram bot tokens, Google Chat `key=`/`token=` query params, Teams `sig=` query params, and webhook URLs are not exported.
+- Fixed backoff integer overflow, `MaxAttempts <= 0`, caller cancellation short-circuiting, per-handler `OnDelivery` exception isolation, and fallback metadata stamping before `OnDelivery`.
+
+### Adapter & Dashboard Hardening
+
+- Split-client SSRF model: default-on DNS-resolved SSRF guard (`AllowAutoRedirect = false`, `UseProxy = false`, `UseCookies = false`, `AutomaticDecompression = None`, blocking loopback, RFC 1918, CGNAT, link-local, Azure WireServer `168.63.129.16`, `0.0.0.0/8`, NAT64, Teredo, 6to4, ULA/`fd00:ec2::254`, IPv6 `ScopeId != 0`, and IPv4-embedded cloud metadata addresses) on `Webhook` and dynamic override clients (`slack:dynamic`, `discord:dynamic`, `teams:dynamic`, `googlechat:dynamic`, `pagerduty:dynamic`, `ntfy:dynamic`), keeping static clients proxy-compatible (`UseProxy = true`, opt-in `EnableStaticSsrfGuard`).
+- Applied `HttpCompletionOption.ResponseHeadersRead`, `using var response`, and 4 KB bounded stream reads across `Slack`, `Discord`, `Teams`, `Telegram`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover`.
+- Prevented static credential exfiltration to custom dynamic origins in `Webhook`, `PagerDuty`, and `Ntfy`.
+- Fixed `SlackRegistrar.IsConfigured` returning `true` for `BotToken`-only configs; prevented null/overwrite bugs in registrars.
+- Fixed `TelegramChannel` token path injection, token redaction in errors, and HTTP 200 `ok: false` detection.
+- Fixed `TeamsChannel` `@type`/`@context` JSON serialization, added Power Automate `AdaptiveCard` support, legacy HTTP 200 error body detection, and `sig=` redaction.
+- Fixed `NotificationChannelBase.SendBulkAsync` overwriting non-null redacted `Recipient`.
+- Dashboard: truncated `NotificationLog.FromResult` fields to match EF Core column lengths (including 2,000-char `Error`), changed `EfCoreNotificationLogStore.GetTodayStatsAsync` to SQL `GROUP BY`, returned `403 Forbidden` for authenticated-but-unauthorized requests, fixed empty `RoutePrefix` routing, added response security headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), and added new channels to the dashboard filter dropdown.
+- Compatibility: guarded `Core/IsExternalInit.cs` with `#if !NET5_0_OR_GREATER` and preserved `AssemblyVersion` `0.3.0.0`.
+
+---
+
 ## [0.3.0] — May 2026
 
 ### New Packages

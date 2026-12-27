@@ -10,7 +10,7 @@ permalink: /
 A modular, DI-native NuGet notification library for ASP.NET Core. Drop it in. Bring your own API keys. Own your data.
 {: .fs-6 .fw-300 }
 
-**✅ v0.3.0 STABLE** — 39 packages across 14+ channels
+**v0.4.0** — 45 packages across 19+ channels
 {: .fs-5 }
 
 [Get Started](getting-started){: .btn .btn-primary .fs-5 .mb-4 .mb-md-0 .mr-2 }
@@ -22,7 +22,7 @@ A modular, DI-native NuGet notification library for ASP.NET Core. Drop it in. Br
 
 ## What It Is
 
-RecurPixel.Notify is a pure .NET library — not a platform, not SaaS, no external dependency. It handles multi-channel notification delivery (Email, SMS, Push, WhatsApp, Slack, Discord, Teams, Mattermost, Rocket.Chat, Telegram, Facebook, LINE, Viber, In-App) through a single consistent interface.
+RecurPixel.Notify is a pure .NET library — not a platform, not SaaS, no external dependency. It handles multi-channel notification delivery (Email, SMS, Push, WhatsApp, Slack, Discord, Teams, Google Chat, Mattermost, Rocket.Chat, Telegram, Facebook, LINE, Viber, Webhook, PagerDuty, ntfy, Pushover, In-App) through a single consistent interface.
 
 **You bring:** your API keys, your message content.
 **We handle:** provider API calls, retry with exponential backoff, cross-channel fallback chains, parallel dispatch, delivery hooks, and optional delivery log dashboard.
@@ -77,14 +77,19 @@ See [Usage Tiers](usage-tiers) to understand which option fits your use case.
 | `Teams`                | Microsoft Teams Webhooks          | Team Chat | ✅           | 🔲                  | 🔲                  |
 | `Mattermost`           | Mattermost Webhooks               | Team Chat | ✅           | 🔲                  | 🔲                  |
 | `RocketChat`           | Rocket.Chat Webhooks              | Team Chat | ✅           | 🔲                  | 🔲                  |
+| `GoogleChat`           | Google Chat Webhooks              | Team Chat | ✅           | 🔲                  | 🔲                  |
 | `Facebook`             | Meta Messenger API                | Social    | ✅           | 🔲                  | 🔲                  |
 | `Telegram`             | Telegram Bot API                  | Social    | ✅           | ✅                  | 🔲                  |
 | `Line`                 | LINE Messaging API                | Social    | ✅           | 🔲                  | 🔲                  |
 | `Viber`                | Viber Business Messages           | Social    | ✅           | 🔲                  | 🔲                  |
 | `InApp`                | Hook-based (user-defined storage) | In-App    | ✅           | ✅                  | 🔲                  |
+| `Webhook`              | Outbound HTTP Webhooks (HMAC/SSRF)| Webhook   | ✅           | ✅                  | 🔲                  |
+| `PagerDuty`            | PagerDuty Events API v2           | Incident  | ✅           | 🔲                  | 🔲                  |
+| `Ntfy`                 | ntfy.sh / Self-Hosted ntfy        | Push/Ops  | ✅           | ✅                  | 🔲                  |
+| `Pushover`             | Pushover Messages API             | Push/Ops  | ✅           | 🔲                  | 🔲                  |
 
 **Legend:** ✅ Complete · 🔲 Not yet · ⚠️ Partial  
-**Package count:** 39 (Core + Orchestrator + RecurPixel.Notify meta-package + 35 adapters + Dashboard + Dashboard.EfCore + Sdk)
+**Package count:** 45 (Core + Orchestrator + RecurPixel.Notify meta-package + 38 adapters + OpenTelemetry + Dashboard + Dashboard.EfCore + Sdk)
 
 ---
 
@@ -100,6 +105,21 @@ See [Usage Tiers](usage-tiers) to understand which option fits your use case.
 
 ---
 
+## What's New in v0.4.0
+
+- **Dynamic Channel Overrides** — `NotificationChannelOverride`, `IDynamicNotificationChannel`, and `NotifyContext.ChannelOverrides` on `Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover`
+- **Structured Failure Handling** — `FailureKind`, `NotifyResult.RetryAfter`, `NotifyResult.StatusCode`, `RetryOptions.MaxDelayMs`, and immediate retry short-circuiting on `Terminal` and `InvalidPayload`
+- **New Pure-HTTP Adapters** — `RecurPixel.Notify.Webhook` (verbatim UTF-8, HMAC-SHA256 `v1=<hex>`, stable `X-Notify-Delivery-Id`, SSRF guard), `RecurPixel.Notify.GoogleChat`, `RecurPixel.Notify.PagerDuty`, `RecurPixel.Notify.Ntfy`, and `RecurPixel.Notify.Pushover`
+- **OpenTelemetry** — native `ActivitySource("RecurPixel.Notify")` + `Meter("RecurPixel.Notify")` in Orchestrator and optional `RecurPixel.Notify.OpenTelemetry` package (`AddRecurPixelNotifyInstrumentation()`)
+- **Adapter, Orchestrator & Dashboard Hardening** — split-client SSRF protection, `ResponseHeadersRead` + 4 KB bounded reads, Slack/Telegram/Teams fixes, Dashboard column truncation, SQL `GROUP BY` stats, `403 Forbidden`, and response security headers
+
+{: .warning }
+> **OpenTelemetry `AddHttpClientInstrumentation()` note:** Standard HTTP client instrumentation records `url.full`, which can expose Telegram bot tokens, Google Chat `key=`/`token=` query parameters, Teams `sig=` query parameters, and Slack/Discord webhook URLs. Configure `url.full` redaction when enabling HTTP client instrumentation.
+
+**No breaking changes.** Strictly binary- and source-compatible with v0.3.0 (`AssemblyVersion` preserved at `0.3.0.0`).
+
+---
+
 ## What's New in v0.3.0
 
 - **[Dashboard](dashboard)** — `RecurPixel.Notify.Dashboard` + `RecurPixel.Notify.Dashboard.EfCore`: delivery log UI, filterable table, batch drill-down, REST API, bring-your-own-store design
@@ -111,10 +131,9 @@ See [Usage Tiers](usage-tiers) to understand which option fits your use case.
 
 ---
 
-## Coming in v0.4.0
+## Coming in v0.5.0
 
 - **Polly Resilience Hooks** — expose `IHttpClientBuilder` per adapter so you attach your own Polly policies
-- **OpenTelemetry Integration** — full distributed tracing via `ActivitySource`
 - **Additional Adapters** — Kaleyra SMS, Gupshup WhatsApp, AiSensy WhatsApp
 - **Dashboard v2** — batch detail page, provider health indicators, CSV export
 

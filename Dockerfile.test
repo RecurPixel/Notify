@@ -19,18 +19,18 @@ RUN dotnet test --configuration Release --no-build --verbosity normal
 RUN rm -rf ./nupkgs && mkdir -p ./nupkgs && \
     dotnet pack --configuration Release --no-restore --output ./nupkgs
 
-# Verify all 39 packages were created
+# Verify all 45 packages were created
 RUN echo "📦 Checking packed packages..." && \
     nupkg_count=$(find ./nupkgs -name "*.nupkg" ! -name "*.snupkg" | wc -l) && \
     echo "Total .nupkg files: $nupkg_count" && \
-    if [ "$nupkg_count" -ne 39 ]; then \
-    echo "❌ ERROR: Expected 39 packages, found $nupkg_count" && \
+    if [ "$nupkg_count" -ne 45 ]; then \
+    echo "❌ ERROR: Expected 45 packages, found $nupkg_count" && \
     echo "" && \
     echo "Packages found:" && \
     find ./nupkgs -name "*.nupkg" ! -name "*.snupkg" | sort | nl && \
     exit 1; \
     fi && \
-    echo "✅ All 39 packages present!" && \
+    echo "✅ All 45 packages present!" && \
     echo "" && \
     echo "📋 Final Package List:" && \
     find ./nupkgs -name "*.nupkg" ! -name "*.snupkg" -type f | sort | nl && \

@@ -4,6 +4,33 @@ Quick reference for each released version. For comprehensive change details, see
 
 ---
 
+## v0.4.0 (December 2026)
+
+**Dynamic channel overrides, structured failure handling, 5 new pure-HTTP adapters, and OpenTelemetry.**
+
+**What's new:**
+- `RecurPixel.Notify.Webhook` — outbound webhook adapter sending `payload.Body` verbatim UTF-8 bytes, HMAC-SHA256 signing (`X-Notify-Timestamp`, `X-Notify-Signature: v1=<hex>` over `{ts}.{rawBody}` with rotation support), stable `X-Notify-Delivery-Id` across retries, 4 KB bounded error snippets, and DNS-resolved SSRF guard (`AllowAutoRedirect = false`, `UseProxy = false`, `UseCookies = false`, `AutomaticDecompression = None`)
+- `RecurPixel.Notify.GoogleChat` — Google Chat incoming webhook adapter (`text`, `cardsV2`, `threadKey`), split static/dynamic SSRF clients, `key=`/`token=` query secret redaction
+- `RecurPixel.Notify.PagerDuty` — PagerDuty Events API v2 adapter (`us`/`eu` enqueue endpoints), `trigger`/`acknowledge`/`resolve`, `dedup_key` correlation, HTTP 202 handling, `routing_key` redaction
+- `RecurPixel.Notify.Ntfy` — ntfy (`ntfy.sh` and self-hosted) adapter with `Title`/`Priority`/`Tags`/`Click`/`Markdown` headers, Bearer/Basic auth, topic injection validation, split static/dynamic SSRF clients
+- `RecurPixel.Notify.Pushover` — Pushover Messages API adapter (`priority -2..2` with emergency `retry`/`expire`, `sound`, `url`, `url_title`, `device`), JSON `status == 1` verification, `token`/`user` redaction
+- `RecurPixel.Notify.OpenTelemetry` — optional `AddRecurPixelNotifyInstrumentation()` extensions for `TracerProviderBuilder` and `MeterProviderBuilder` (excluded from `RecurPixel.Notify.Sdk` so `OpenTelemetry.Api` is never pulled transitively)
+- Native BCL `ActivitySource("RecurPixel.Notify")` + `Meter("RecurPixel.Notify")` in Orchestrator with PII-safe `notify.recipient_hash` on spans and low-cardinality metric tags
+- Dynamic channel overrides (`NotificationChannelOverride`, `IDynamicNotificationChannel`, `NotifyContext.ChannelOverrides` with case-insensitive lookup and fail-closed dispatch) on `Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover`, plus parameterless `Add*Channel()` registration overloads and `AllowDynamicOverrides`
+- Structured failure handling (`FailureKind`, `NotifyResult.FailureKind`, `NotifyResult.RetryAfter`, `NotifyResult.StatusCode`, `RetryOptions.MaxDelayMs`): retries `Transient`, `RateLimited` (bounded inline delay), and `null`/`Unknown`; short-circuits retries and advances fallback immediately on `Terminal` and `InvalidPayload`
+- Split-client SSRF and HTTP hardening: default-on SSRF guard on `Webhook` and dynamic clients (`slack:dynamic`, `discord:dynamic`, `teams:dynamic`, `googlechat:dynamic`, `pagerduty:dynamic`, `ntfy:dynamic`), proxy-compatible static clients (`UseProxy = true`, opt-in `EnableStaticSsrfGuard`), `ResponseHeadersRead` + 4 KB bounded reads + `HttpResponseMessage` disposal
+- Adapter & Dashboard fixes: Slack `BotToken`-only `IsConfigured` fix; Telegram token validation/redaction and HTTP 200 `ok:false` handling; Teams `@type`/`@context`, Power Automate `AdaptiveCard`, `sig=` redaction, and legacy HTTP 200 error body detection; `NotificationChannelBase.SendBulkAsync` preserving redacted `Recipient`; `ChannelDispatcher` cancellation/overflow/fallback-metadata fixes; Dashboard `NotificationLog` column truncation, SQL `GROUP BY` stats query, `403 Forbidden` for authenticated-but-unauthorized requests, empty `RoutePrefix` routing fix, and response security headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`)
+
+**Zero breaking changes.** Strictly binary- and source-compatible with v0.3.0 (`AssemblyVersion` preserved at `0.3.0.0`).
+
+> **OTel `url.full` note:** Hosts enabling `AddHttpClientInstrumentation()` should scrub `url.full` to avoid exporting Telegram bot tokens, Google Chat `key=`/`token=` query parameters, Teams `sig=` query parameters, or Slack/Discord webhook URLs.
+
+**Package Count:** 45 (adds `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Pushover` to SDK and standalone `OpenTelemetry`)
+
+**Tests:** 534 passing
+
+---
+
 ## v0.3.0 (May 2026)
 
 **Dashboard observability + MSG91 adapters + auto-registration refactor.**
@@ -50,12 +77,12 @@ Quick reference for each released version. For comprehensive change details, see
 
 **Breaking Changes:**
 - Package structure: remove `RecurPixel.Notify.Core` and `RecurPixel.Notify.Orchestrator`, add `RecurPixel.Notify`
-- Namespace updates required in all imports (see [Migration Guide](https://recurpixel.github.io/Notify#migration-from-v010-beta1))
+- Namespace updates required in all imports (see [Migration Guide](https://recurpixel.com/Notify/migration))
 - `TriggerResult` / `BulkTriggerResult` are now strongly typed
 - InApp requires `AddInAppChannel(opts => opts.UseHandler(...))` before `AddRecurPixelNotify`
 
 **Migration Path:**
-→ See [Migration Guide](https://recurpixel.github.io/Notify#migration-from-v010-beta1) for upgrade checklist and code examples.
+→ See [Migration Guide](https://recurpixel.com/Notify/migration) for upgrade checklist and code examples.
 
 **Package Count:** 35 (Core + Orchestrator + RecurPixel.Notify meta-package + 31 adapters + SDK meta-package)
 
@@ -83,4 +110,4 @@ Initial beta release.
 
 - **Issues:** [GitHub Issues](https://github.com/RecurPixel/Notify/issues)
 - **Discussions:** [GitHub Discussions](https://github.com/RecurPixel/Notify/discussions)
-- **Docs:** [Official Documentation](https://recurpixel.github.io/Notify)
+- **Docs:** [Official Documentation](https://recurpixel.com/Notify)

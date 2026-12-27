@@ -9,6 +9,17 @@ namespace RecurPixel.Notify;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
+    /// Registers <see cref="Channels.TelegramChannel"/> in the DI container keyed as <c>telegram:default</c>
+    /// for dynamic per-call override dispatch without static credentials.
+    /// </summary>
+    public static IServiceCollection AddTelegramChannel(this IServiceCollection services)
+    {
+        new TelegramRegistrar().Register(services,
+            new NotifyOptions { Telegram = new TelegramOptions { AllowDynamicOverrides = true } });
+        return services;
+    }
+
+    /// <summary>
     /// Registers <see cref="Channels.TelegramChannel"/> and its typed <see cref="System.Net.Http.HttpClient"/>.
     /// Delegates to <see cref="TelegramRegistrar"/>.
     /// </summary>

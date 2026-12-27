@@ -24,4 +24,11 @@ public class NotifyContext
     /// Use for correlation IDs, request IDs, or any context you need inside OnDelivery.
     /// </summary>
     public Dictionary<string, object>? Metadata { get; set; }
+
+    /// <summary>
+    /// Optional per-channel runtime overrides keyed by logical channel name (e.g. "slack", "discord", "webhook").
+    /// Lookup is performed case-insensitively by the Orchestrator.
+    /// When present for a channel, the resolved adapter must implement <c>IDynamicNotificationChannel</c>.
+    /// </summary>
+    public Dictionary<string, NotificationChannelOverride>? ChannelOverrides { get; set; }
 }
