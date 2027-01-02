@@ -50,6 +50,9 @@ public sealed class SendGridChannel : NotificationChannelBase
 
         try
         {
+            if (!EmailPayloadReader.TryRead(payload, out var emailData, out var validationError))
+                return Fail(payload.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload);
+
             var client = CreateClient();
             var from = string.IsNullOrWhiteSpace(_options.FromName)
                 ? new EmailAddress(_options.FromEmail)
@@ -62,6 +65,37 @@ public sealed class SendGridChannel : NotificationChannelBase
                 payload.Subject,
                 plainTextContent: isHtml ? null : payload.Body,
                 htmlContent: isHtml ? payload.Body : null);
+
+            // SendGrid rejects the entire request with HTTP 400 if an address appears in more than one of to/cc/bcc.
+            var (dedupCc, dedupBcc) = EmailPayloadReader.DeduplicateRecipients(
+                payload.To, emailData!.Cc, emailData.Bcc);
+
+            if (dedupCc.Count > 0)
+            {
+                message.Personalizations[0].Ccs = dedupCc.Select(addr => new EmailAddress(addr)).ToList();
+            }
+
+            if (dedupBcc.Count > 0)
+            {
+                message.Personalizations[0].Bccs = dedupBcc.Select(addr => new EmailAddress(addr)).ToList();
+            }
+
+            if (!string.IsNullOrWhiteSpace(emailData.ReplyTo))
+            {
+                message.ReplyTo = new EmailAddress(emailData.ReplyTo);
+            }
+
+            if (emailData.HasAttachments)
+            {
+                message.Attachments = emailData.Attachments.Select(att => new Attachment
+                {
+                    Content = Convert.ToBase64String(att.Content),
+                    Filename = att.FileName,
+                    Type = att.ContentType,
+                    Disposition = att.IsInline ? "inline" : "attachment",
+                    ContentId = att.IsInline ? att.ContentId : null
+                }).ToList();
+            }
 
             var response = await client.SendEmailAsync(message, ct).ConfigureAwait(false);
             var statusCode = (int)response.StatusCode;
@@ -127,7 +161,10 @@ public sealed class SendGridChannel : NotificationChannelBase
             EmailContentHelper.IsHtml(p) == firstIsHtml);
         var uniqueTos = payloads.Select(p => p.To).Distinct(StringComparer.OrdinalIgnoreCase).Count() == payloads.Count;
 
-        if (!uniformBody || !uniqueTos)
+        var hasRichFields = payloads.Any(p =>
+            !EmailPayloadReader.TryRead(p, out var d, out _) || d!.HasAnyFields);
+
+        if (!uniformBody || !uniqueTos || hasRichFields)
             return await base.SendBulkAsync(payloads, ct).ConfigureAwait(false);
 
         var allResults = new List<NotifyResult>(payloads.Count);

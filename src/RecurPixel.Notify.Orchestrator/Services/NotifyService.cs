@@ -136,7 +136,7 @@ internal sealed class NotifyService : INotifyService
             var channelOverride = ResolveChannelOverride(context.ChannelOverrides, channelName);
             var dispatchResult = await _dispatcher.DispatchAsync(
                 channelName,
-                ResolvePayload(payload, channelName, context.User),
+                ResolvePayload(payload, channelName, context.User, _notifyOptions),
                 retryOptions,
                 ct,
                 channelOverride,
@@ -294,7 +294,7 @@ internal sealed class NotifyService : INotifyService
             var channelOverride = ResolveChannelOverride(context.ChannelOverrides, channel);
             var result = await _dispatcher.DispatchAsync(
                 channel,
-                ResolvePayload(payload, channel, context.User),
+                ResolvePayload(payload, channel, context.User, _notifyOptions),
                 retryOptions,
                 ct,
                 channelOverride,
@@ -370,30 +370,47 @@ internal sealed class NotifyService : INotifyService
     private static NotificationPayload ResolvePayload(
         NotificationPayload payload,
         string channel,
-        NotifyUser user)
+        NotifyUser user,
+        NotifyOptions notifyOptions)
     {
-        if (!string.IsNullOrEmpty(payload.To))
+        var autoTo = string.IsNullOrEmpty(payload.To)
+            ? channel switch
+            {
+                "email"    => user.Email,
+                "sms"      => user.Phone,
+                "push"     => user.DeviceToken,
+                "whatsapp" => user.Phone,
+                "inapp"    => string.IsNullOrEmpty(user.UserId) ? null : user.UserId,
+                _          => null
+            }
+            : null;
+
+        var emailMaxBytes = string.Equals(channel, "email", StringComparison.OrdinalIgnoreCase)
+            ? notifyOptions.Email?.MaxTotalAttachmentBytes
+            : null;
+        var shouldStampMaxBytes = emailMaxBytes.HasValue &&
+            emailMaxBytes.Value > 0 &&
+            (payload.Metadata is null ||
+             !payload.Metadata.Keys.Any(k => string.Equals(k, EmailContentHelper.MaxAttachmentBytesMetadataKey, StringComparison.OrdinalIgnoreCase)));
+
+        if (string.IsNullOrEmpty(autoTo) && !shouldStampMaxBytes)
             return payload;
 
-        var autoTo = channel switch
-        {
-            "email"    => user.Email,
-            "sms"      => user.Phone,
-            "push"     => user.DeviceToken,
-            "whatsapp" => user.Phone,
-            "inapp"    => string.IsNullOrEmpty(user.UserId) ? null : user.UserId,
-            _          => null
-        };
+        var metadata = shouldStampMaxBytes
+            ? payload.Metadata is not null
+                ? new Dictionary<string, object>(payload.Metadata)
+                : new Dictionary<string, object>()
+            : payload.Metadata;
 
-        if (string.IsNullOrEmpty(autoTo))
-            return payload;
+        if (shouldStampMaxBytes)
+            metadata![EmailContentHelper.MaxAttachmentBytesMetadataKey] = emailMaxBytes!.Value;
 
         return new NotificationPayload
         {
-            To       = autoTo,
+            To       = string.IsNullOrEmpty(autoTo) ? payload.To : autoTo!,
             Subject  = payload.Subject,
             Body     = payload.Body,
-            Metadata = payload.Metadata
+            Metadata = metadata ?? new Dictionary<string, object>()
         };
     }
 

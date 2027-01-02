@@ -39,27 +39,64 @@ public sealed class AwsSesChannel : NotificationChannelBase
     {
         _logger.LogDebug("AwsSes: sending email to {To}", payload.To);
 
+        var attachmentStreams = new List<MemoryStream>();
         try
         {
+            if (!EmailPayloadReader.TryRead(payload, out var emailData, out var validationError))
+                return Fail(payload.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload);
+
             var isHtml = EmailContentHelper.IsHtml(payload);
+            var destination = new Destination
+            {
+                ToAddresses = new List<string> { payload.To }
+            };
+
+            if (emailData!.Cc.Count > 0)
+                destination.CcAddresses = emailData.Cc.ToList();
+
+            if (emailData.Bcc.Count > 0)
+                destination.BccAddresses = emailData.Bcc.ToList();
+
+            var simple = new Message
+            {
+                Subject = new Content { Data = payload.Subject ?? string.Empty },
+                Body = new Body
+                {
+                    Html = isHtml ? new Content { Data = payload.Body ?? string.Empty } : null,
+                    Text = isHtml ? null : new Content { Data = payload.Body ?? string.Empty }
+                }
+            };
+
+            if (emailData.HasAttachments)
+            {
+                simple.Attachments = new List<Attachment>(emailData.Attachments.Count);
+                foreach (var att in emailData.Attachments)
+                {
+                    var stream = new MemoryStream(att.Content, writable: false);
+                    attachmentStreams.Add(stream);
+                    simple.Attachments.Add(new Attachment
+                    {
+                        FileName = att.FileName,
+                        ContentType = att.ContentType,
+                        RawContent = stream,
+                        ContentDisposition = att.IsInline
+                            ? AttachmentContentDisposition.INLINE
+                            : AttachmentContentDisposition.ATTACHMENT,
+                        ContentId = att.IsInline ? att.ContentId : null
+                    });
+                }
+            }
+
             var request = new SendEmailRequest
             {
                 FromEmailAddress = EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName),
-                Destination = new Destination
-                {
-                    ToAddresses = new List<string> { payload.To }
-                },
+                Destination = destination,
+                ReplyToAddresses = !string.IsNullOrWhiteSpace(emailData.ReplyTo)
+                    ? new List<string> { emailData.ReplyTo }
+                    : null,
                 Content = new EmailContent
                 {
-                    Simple = new Message
-                    {
-                        Subject = new Content { Data = payload.Subject ?? string.Empty },
-                        Body = new Body
-                        {
-                            Html = isHtml ? new Content { Data = payload.Body ?? string.Empty } : null,
-                            Text = isHtml ? null : new Content { Data = payload.Body ?? string.Empty }
-                        }
-                    }
+                    Simple = simple
                 }
             };
 
@@ -88,6 +125,11 @@ public sealed class AwsSesChannel : NotificationChannelBase
         {
             var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.AccessKey, _options.SecretKey);
             return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
+        }
+        finally
+        {
+            foreach (var stream in attachmentStreams)
+                stream.Dispose();
         }
     }
 

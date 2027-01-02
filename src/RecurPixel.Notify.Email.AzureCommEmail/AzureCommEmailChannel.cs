@@ -40,17 +40,45 @@ public sealed class AzureCommEmailChannel : NotificationChannelBase
 
         try
         {
+            if (!EmailPayloadReader.TryRead(payload, out var emailData, out var validationError))
+                return Fail(payload.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload);
+
             // ACS Email requires a bare sender address; display names are configured in Azure Portal.
             var from = _options.FromEmail.Trim();
             var isHtml = EmailContentHelper.IsHtml(payload);
 
-            var messageId = await _client.SendAsync(
-                senderAddress: from,
-                recipientAddress: payload.To,
-                subject: payload.Subject ?? string.Empty,
-                html: isHtml ? payload.Body : null,
-                plainText: isHtml ? null : payload.Body,
-                ct: ct).ConfigureAwait(false);
+            string? messageId;
+            if (_client is IAzureCommEmailRichClient richClient)
+            {
+                messageId = await richClient.SendAsync(
+                    senderAddress: from,
+                    recipientAddress: payload.To,
+                    subject: payload.Subject ?? string.Empty,
+                    html: isHtml ? payload.Body : null,
+                    plainText: isHtml ? null : payload.Body,
+                    cc: emailData!.Cc,
+                    bcc: emailData.Bcc,
+                    replyTo: emailData.ReplyTo,
+                    attachments: emailData.Attachments,
+                    ct: ct).ConfigureAwait(false);
+            }
+            else if (emailData!.HasAnyFields)
+            {
+                return Fail(
+                    payload.To,
+                    "The registered IAzureCommEmailClient implementation does not support CC, BCC, Reply-To, or attachments.",
+                    FailureKind.InvalidPayload);
+            }
+            else
+            {
+                messageId = await _client.SendAsync(
+                    senderAddress: from,
+                    recipientAddress: payload.To,
+                    subject: payload.Subject ?? string.Empty,
+                    html: isHtml ? payload.Body : null,
+                    plainText: isHtml ? null : payload.Body,
+                    ct: ct).ConfigureAwait(false);
+            }
 
             return new NotifyResult
             {

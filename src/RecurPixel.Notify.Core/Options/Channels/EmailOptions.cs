@@ -26,6 +26,12 @@ public class EmailOptions
     /// </summary>
     public Dictionary<string, NamedProviderDefinition>? Providers { get; set; }
 
+    /// <summary>
+    /// Optional maximum combined raw attachment size (in bytes) per email.
+    /// Defaults to <see cref="EmailPayloadExtensions.DefaultMaxTotalAttachmentBytes"/> (10 MB) when unset.
+    /// </summary>
+    public long? MaxTotalAttachmentBytes { get; set; }
+
     public SendGridOptions? SendGrid { get; set; }
     public SmtpOptions? Smtp { get; set; }
     public MailgunOptions? Mailgun { get; set; }

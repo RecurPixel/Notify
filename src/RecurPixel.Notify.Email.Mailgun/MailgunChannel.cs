@@ -42,14 +42,18 @@ public sealed class MailgunChannel : NotificationChannelBase
 
         try
         {
-            using var form = BuildForm(
+            if (!EmailPayloadReader.TryRead(payload, out var emailData, out var validationError))
+                return Fail(payload.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload);
+
+            using HttpContent content = BuildContent(
                 new[] { payload.To },
                 payload.Subject,
                 payload.Body,
                 EmailContentHelper.IsHtml(payload),
+                emailData,
                 recipientVariables: null);
 
-            using var response = await PostAsync(form, ct).ConfigureAwait(false);
+            using var response = await PostAsync(content, ct).ConfigureAwait(false);
             var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -106,7 +110,10 @@ public sealed class MailgunChannel : NotificationChannelBase
             EmailContentHelper.IsHtml(p) == firstIsHtml);
         var uniqueTos = payloads.Select(p => p.To).Distinct(StringComparer.OrdinalIgnoreCase).Count() == payloads.Count;
 
-        if (!uniform || !uniqueTos)
+        var hasRichFields = payloads.Any(p =>
+            !EmailPayloadReader.TryRead(p, out var d, out _) || d!.HasAnyFields);
+
+        if (!uniform || !uniqueTos || hasRichFields)
             return await base.SendBulkAsync(payloads, ct).ConfigureAwait(false);
 
         var allResults = new List<NotifyResult>(payloads.Count);
@@ -122,8 +129,8 @@ public sealed class MailgunChannel : NotificationChannelBase
                     rvMap[p.To] = new { subject = p.Subject ?? string.Empty };
 
                 var rvJson = JsonSerializer.Serialize(rvMap);
-                using var form = BuildForm(recipients, first.Subject, first.Body, firstIsHtml, rvJson);
-                using var response = await PostAsync(form, ct).ConfigureAwait(false);
+                using HttpContent content = BuildContent(recipients, first.Subject, first.Body, firstIsHtml, emailData: null, rvJson);
+                using var response = await PostAsync(content, ct).ConfigureAwait(false);
                 var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
@@ -198,11 +205,11 @@ public sealed class MailgunChannel : NotificationChannelBase
     }
 
     private async Task<HttpResponseMessage> PostAsync(
-        MultipartFormDataContent form,
+        HttpContent content,
         CancellationToken ct)
     {
         var url = ResolveEndpoint();
-        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = form };
+        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
 
         var credentials = Convert.ToBase64String(
             Encoding.ASCII.GetBytes($"api:{_options.ApiKey}"));
@@ -212,23 +219,76 @@ public sealed class MailgunChannel : NotificationChannelBase
         return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
     }
 
-    private MultipartFormDataContent BuildForm(
+    private HttpContent BuildContent(
         string[] recipients,
         string? subject,
         string? body,
         bool isHtml,
+        EmailPayloadData? emailData,
         string? recipientVariables)
     {
+        var from = EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName);
+
+        if (emailData is null || !emailData.HasAttachments)
+        {
+            var pairs = new List<KeyValuePair<string, string>>(4 + recipients.Length)
+            {
+                new("from", from),
+                new("subject", subject ?? string.Empty),
+                new(isHtml ? "html" : "text", body ?? string.Empty)
+            };
+
+            foreach (var to in recipients)
+                pairs.Add(new("to", to));
+
+            if (emailData is not null)
+            {
+                foreach (var cc in emailData.Cc)
+                    pairs.Add(new("cc", cc));
+
+                foreach (var bcc in emailData.Bcc)
+                    pairs.Add(new("bcc", bcc));
+
+                if (!string.IsNullOrWhiteSpace(emailData.ReplyTo))
+                    pairs.Add(new("h:Reply-To", emailData.ReplyTo));
+            }
+
+            if (recipientVariables is not null)
+                pairs.Add(new("recipient-variables", recipientVariables));
+
+            return new FormUrlEncodedContent(pairs);
+        }
+
         var form = new MultipartFormDataContent();
-        form.Add(new StringContent(EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName)), "from");
+        form.Add(new StringContent(from), "from");
         form.Add(new StringContent(subject ?? string.Empty), "subject");
         form.Add(new StringContent(body ?? string.Empty), isHtml ? "html" : "text");
 
         foreach (var to in recipients)
             form.Add(new StringContent(to), "to");
 
+        foreach (var cc in emailData.Cc)
+            form.Add(new StringContent(cc), "cc");
+
+        foreach (var bcc in emailData.Bcc)
+            form.Add(new StringContent(bcc), "bcc");
+
+        if (!string.IsNullOrWhiteSpace(emailData.ReplyTo))
+            form.Add(new StringContent(emailData.ReplyTo), "h:Reply-To");
+
         if (recipientVariables is not null)
             form.Add(new StringContent(recipientVariables), "recipient-variables");
+
+        foreach (var att in emailData.Attachments)
+        {
+            var byteContent = new ByteArrayContent(att.Content);
+            byteContent.Headers.ContentType = MediaTypeHeaderValue.Parse(att.ContentType);
+            // Mailgun matches inline images by the multipart filename matching the cid: reference.
+            if (att.IsInline)
+                form.Add(byteContent, "inline", att.ContentId!);
+            else
+                form.Add(byteContent, "attachment", att.FileName);
+        }
 
         return form;
     }

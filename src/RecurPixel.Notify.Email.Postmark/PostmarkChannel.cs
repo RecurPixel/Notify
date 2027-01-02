@@ -21,6 +21,8 @@ public sealed class PostmarkChannel : NotificationChannelBase
     private const string SingleEndpoint = "https://api.postmarkapp.com/email";
     private const string BatchEndpoint = "https://api.postmarkapp.com/email/batch";
     private const int MaxBatchResponseBytes = 512 * 1024;
+    private const long MaxMessageBase64AttachmentBytes = 10L * 1024 * 1024;
+    private const long MaxBatchBase64AttachmentBytes = 50L * 1024 * 1024;
 
     /// <inheritdoc />
     public override string ChannelName => "email";
@@ -45,7 +47,8 @@ public sealed class PostmarkChannel : NotificationChannelBase
 
         try
         {
-            var body = BuildMessage(payload);
+            if (!TryBuildMessage(payload, out var body, out _, out var validationError))
+                return Fail(payload.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload);
 
             var http = _httpClientFactory.CreateClient("email:postmark");
             using var request = new HttpRequestMessage(HttpMethod.Post, SingleEndpoint);
@@ -108,13 +111,26 @@ public sealed class PostmarkChannel : NotificationChannelBase
         if (payloads is null) throw new ArgumentNullException(nameof(payloads));
 
         var allResults = new List<NotifyResult>(payloads.Count);
-        foreach (var chunk in payloads.Chunk(500))
+        var validItems = new List<(NotificationPayload Payload, PostmarkMessage Message, long Base64Bytes)>(payloads.Count);
+
+        foreach (var p in payloads)
+        {
+            if (!TryBuildMessage(p, out var msg, out var base64Bytes, out var validationError))
+            {
+                allResults.Add(Fail(p.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload));
+                continue;
+            }
+            validItems.Add((p, msg!, base64Bytes));
+        }
+
+        // Enforce both Postmark's 500-message count limit and 50 MB post-Base64 batch limit.
+        foreach (var chunk in ChunkByCountAndBase64Budget(validItems, 500, MaxBatchBase64AttachmentBytes))
         {
             ct.ThrowIfCancellationRequested();
 
             try
             {
-                var messages = chunk.Select(BuildMessage).ToList();
+                var messages = chunk.Select(item => item.Message).ToList();
 
                 var http = _httpClientFactory.CreateClient("email:postmark");
                 using var request = new HttpRequestMessage(HttpMethod.Post, BatchEndpoint);
@@ -131,8 +147,8 @@ public sealed class PostmarkChannel : NotificationChannelBase
                     var retryAfter = HttpDeliveryHelper.ExtractRetryAfter(response);
                     var error = $"HTTP {(int)response.StatusCode}: {safeRaw}";
 
-                    foreach (var p in chunk)
-                        allResults.Add(Fail(p.To, error, kind, (int)response.StatusCode, retryAfter));
+                    foreach (var item in chunk)
+                        allResults.Add(Fail(item.Payload.To, error, kind, (int)response.StatusCode, retryAfter));
                     continue;
                 }
 
@@ -140,9 +156,9 @@ public sealed class PostmarkChannel : NotificationChannelBase
                     ? new List<PostmarkSendResponse>()
                     : JsonSerializer.Deserialize<List<PostmarkSendResponse>>(raw, NotifyJsonOptions.CamelCase) ?? new List<PostmarkSendResponse>();
 
-                for (var i = 0; i < chunk.Length; i++)
+                for (var i = 0; i < chunk.Count; i++)
                 {
-                    var payload = chunk[i];
+                    var payload = chunk[i].Payload;
                     var r = i < responses.Count ? responses[i] : null;
                     if (r is not null && r.ErrorCode == 0)
                     {
@@ -179,8 +195,8 @@ public sealed class PostmarkChannel : NotificationChannelBase
             {
                 var safeError = HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey);
                 var kind = HttpDeliveryHelper.ClassifyException(ex, ct);
-                foreach (var p in chunk)
-                    allResults.Add(Fail(p.To, safeError, kind));
+                foreach (var item in chunk)
+                    allResults.Add(Fail(item.Payload.To, safeError, kind));
             }
         }
 
@@ -188,21 +204,82 @@ public sealed class PostmarkChannel : NotificationChannelBase
         {
             Results = allResults,
             Channel = ChannelName,
-            UsedNativeBatch = true
+            UsedNativeBatch = validItems.Count > 0
         };
     }
 
-    private PostmarkMessage BuildMessage(NotificationPayload payload)
+    private bool TryBuildMessage(
+        NotificationPayload payload,
+        out PostmarkMessage? message,
+        out long base64AttachmentBytes,
+        out string? error)
     {
+        message = null;
+        base64AttachmentBytes = 0;
+
+        if (!EmailPayloadReader.TryRead(payload, out var emailData, out error))
+            return false;
+
+        // Postmark enforces 10 MB per message measured AFTER Base64 encoding (~7.5 MB raw).
+        if (emailData!.TotalBase64AttachmentBytes > MaxMessageBase64AttachmentBytes)
+        {
+            error = $"Total Base64-encoded attachment size ({emailData.TotalBase64AttachmentBytes} bytes) exceeds Postmark's 10 MB per-email limit.";
+            return false;
+        }
+
+        base64AttachmentBytes = emailData.TotalBase64AttachmentBytes;
         var isHtml = EmailContentHelper.IsHtml(payload);
-        return new PostmarkMessage
+
+        message = new PostmarkMessage
         {
             From = EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName),
             To = payload.To,
+            Cc = emailData.Cc.Count > 0 ? string.Join(",", emailData.Cc) : null,
+            Bcc = emailData.Bcc.Count > 0 ? string.Join(",", emailData.Bcc) : null,
+            ReplyTo = emailData.ReplyTo,
             Subject = payload.Subject ?? string.Empty,
             HtmlBody = isHtml ? payload.Body : null,
-            TextBody = isHtml ? null : payload.Body
+            TextBody = isHtml ? null : payload.Body,
+            Attachments = emailData.HasAttachments
+                ? emailData.Attachments.Select(att => new PostmarkAttachment
+                {
+                    Name = att.FileName,
+                    Content = Convert.ToBase64String(att.Content),
+                    ContentType = att.ContentType,
+                    ContentID = att.IsInline ? $"cid:{att.ContentId}" : null
+                }).ToList()
+                : null
         };
+        return true;
+    }
+
+    private static IEnumerable<List<(NotificationPayload Payload, PostmarkMessage Message, long Base64Bytes)>>
+        ChunkByCountAndBase64Budget(
+            List<(NotificationPayload Payload, PostmarkMessage Message, long Base64Bytes)> items,
+            int maxCount,
+            long maxBase64Bytes)
+    {
+        if (items.Count == 0)
+            yield break;
+
+        var current = new List<(NotificationPayload, PostmarkMessage, long)>();
+        long currentBytes = 0;
+
+        foreach (var item in items)
+        {
+            if (current.Count > 0 && (current.Count >= maxCount || currentBytes + item.Base64Bytes > maxBase64Bytes))
+            {
+                yield return current;
+                current = new List<(NotificationPayload, PostmarkMessage, long)>();
+                currentBytes = 0;
+            }
+
+            current.Add(item);
+            currentBytes += item.Base64Bytes;
+        }
+
+        if (current.Count > 0)
+            yield return current;
     }
 
     private static FailureKind ClassifyPostmarkError(int errorCode) =>
@@ -247,6 +324,15 @@ internal sealed class PostmarkMessage
     [JsonPropertyName("To")]
     public string To { get; set; } = string.Empty;
 
+    [JsonPropertyName("Cc")]
+    public string? Cc { get; set; }
+
+    [JsonPropertyName("Bcc")]
+    public string? Bcc { get; set; }
+
+    [JsonPropertyName("ReplyTo")]
+    public string? ReplyTo { get; set; }
+
     [JsonPropertyName("Subject")]
     public string Subject { get; set; } = string.Empty;
 
@@ -255,6 +341,24 @@ internal sealed class PostmarkMessage
 
     [JsonPropertyName("TextBody")]
     public string? TextBody { get; set; }
+
+    [JsonPropertyName("Attachments")]
+    public List<PostmarkAttachment>? Attachments { get; set; }
+}
+
+internal sealed class PostmarkAttachment
+{
+    [JsonPropertyName("Name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("Content")]
+    public string Content { get; set; } = string.Empty;
+
+    [JsonPropertyName("ContentType")]
+    public string ContentType { get; set; } = string.Empty;
+
+    [JsonPropertyName("ContentID")]
+    public string? ContentID { get; set; }
 }
 
 internal sealed class PostmarkSendResponse

@@ -38,8 +38,8 @@ public sealed class SmtpChannel : NotificationChannelBase
 
         try
         {
-            if (EmailContentHelper.ContainsHeaderInjectionChar(payload.To))
-                return Fail(payload.To, "Recipient address contains invalid control characters.", FailureKind.InvalidPayload);
+            if (!EmailPayloadReader.TryRead(payload, out var emailData, out var validationError))
+                return Fail(payload.To, validationError ?? "Invalid email payload.", FailureKind.InvalidPayload);
 
             var timeoutMs = _options.TimeoutSeconds > 0 ? _options.TimeoutSeconds * 1000 : 30_000;
             using var client = new SmtpClient(_options.Host, _options.Port)
@@ -62,6 +62,32 @@ public sealed class SmtpChannel : NotificationChannelBase
                 Body = payload.Body,
                 IsBodyHtml = EmailContentHelper.IsHtml(payload)
             };
+
+            foreach (var cc in emailData!.Cc)
+                message.CC.Add(new MailAddress(cc));
+
+            foreach (var bcc in emailData.Bcc)
+                message.Bcc.Add(new MailAddress(bcc));
+
+            if (!string.IsNullOrWhiteSpace(emailData.ReplyTo))
+                message.ReplyToList.Add(new MailAddress(emailData.ReplyTo));
+
+            foreach (var att in emailData.Attachments)
+            {
+                // MemoryStream ownership transfers to Attachment -> MailMessage.Dispose().
+                var stream = new MemoryStream(att.Content, writable: false);
+                var mailAttachment = new Attachment(stream, att.FileName, att.ContentType);
+                if (att.IsInline)
+                {
+                    mailAttachment.ContentId = att.ContentId!;
+                    mailAttachment.ContentDisposition!.Inline = true;
+                }
+                else
+                {
+                    mailAttachment.ContentDisposition!.Inline = false;
+                }
+                message.Attachments.Add(mailAttachment);
+            }
 
             await client.SendMailAsync(message, ct).ConfigureAwait(false);
 
