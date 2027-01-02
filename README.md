@@ -5,7 +5,9 @@ A modular, DI-native NuGet notification library for ASP.NET Core. Drop it in. Br
 [![NuGet](https://img.shields.io/nuget/v/RecurPixel.Notify.Sdk)](https://www.nuget.org/packages/RecurPixel.Notify.Sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**v0.4.0** — 45 packages · 534 tests · Dynamic Channel Overrides · Structured Failure Handling · Webhook, Google Chat, PagerDuty, ntfy, Pushover · OpenTelemetry
+**v0.5.0** — 45 packages · 575 tests · Email CC/BCC/Reply-To/Attachments · Resend Native Batch · Adapter & Orchestrator Hardening · Parallel Dispatch
+
+Used in production by [8080.sh](https://8080.sh).
 
 ---
 
@@ -96,6 +98,42 @@ dotnet add package RecurPixel.Notify.Sms.Twilio
 - **Content agnostic** — we deliver the payload, you build the subject and body
 - **Config-filtered registration** — only adapters whose credentials are present get registered in DI; unconfigured providers have zero DI footprint
 - **Pluggable observability** — `OnDelivery()` hook for user-owned logging, or drop in `RecurPixel.Notify.Dashboard` for a zero-config delivery log with embedded UI
+
+---
+
+## What's New in v0.5.0
+
+### Email CC, BCC, Reply-To, and Attachments (All 7 Email Adapters)
+
+`RecurPixel.Notify.Core` adds `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`) and fluent `NotificationPayload` extensions (`.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, `.WithInlineAttachment()`, `.WithMaxAttachmentBytes()`) backed by reserved `EmailMetadataKeys` — keeping `NotificationPayload` lean for non-email channels. Wired uniformly across `Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, and `AzureCommEmail`.
+
+```csharp
+var payload = new NotificationPayload
+{
+    To = "alice@example.com",
+    Subject = "Invoice #1042",
+    Body = "<p>See attached. <img src=\"cid:logo\" /></p>"
+}
+.WithCc("billing@example.com")
+.WithBcc("audit@example.com")
+.WithReplyTo("support@example.com")
+.WithAttachment(EmailAttachment.FromBytes("invoice.pdf", pdfBytes, "application/pdf"))
+.WithInlineAttachment("logo.png", logoBytes, "image/png", "logo");
+```
+
+- **Header injection & size guardrails** — cross-platform `Path.GetFileName` sanitization, CR/LF/NUL rejection, configurable `EmailOptions.MaxTotalAttachmentBytes` (10 MB default), returning non-retryable `FailureKind.InvalidPayload`.
+- **Provider quirks handled automatically** — SendGrid case-insensitive `to`/`cc`/`bcc` deduplication, Mailgun `multipart/form-data` vs `form-urlencoded` switching, Postmark 10 MB per-email / 50 MB batch limits measured **after** Base64 expansion, and Resend native `POST /emails/batch` (chunks of 100, bypassing to individual `POST /emails` when attachments are present).
+- **Redaction & non-email no-op** — `email.bcc` and `email.attachments` are stripped from `NotifyResult.Metadata`, `InAppNotification.Metadata`, and Dashboard logs. Non-email channels ignore `email.*` keys silently.
+
+### Legacy Adapter, Orchestrator & Dashboard Hardening
+
+- Hardened all 29 legacy adapters with `HttpDeliveryHelper`, `ResponseHeadersRead` + 4 KB bounded reads, `HttpResponseMessage` disposal, `FailureKind`/`StatusCode`/`RetryAfter`, secret redaction, and `OperationCanceledException` propagation.
+- Fixed critical bugs across `Push.Fcm` (named `FirebaseApp`, DI factory registration, `SendEachAsync` for distinct bulk payloads), `WhatsApp.Vonage` (production v1 flat JSON schema + `UseSandbox`), `Sms.AwsSns` (omit empty `SenderID`), `Sms.Twilio`/`WhatsApp.Twilio` (isolated per-send `TwilioRestClient` via `IHttpClientFactory`), and `Facebook` (`Authorization: Bearer`, `messaging_type`, configurable `ApiVersion` defaulting to `"v25.0"`).
+- Fixed bulk cross-recipient body leakage across `SendGrid`, `Mailgun`, `Sinch`, `OneSignal`, `AzureCommSms`, and `Fcm`.
+- Upgraded `Mattermost` and `RocketChat` to `IDynamicNotificationChannel` with split static/dynamic SSRF-guarded clients.
+- Switched `NotifyService.TriggerCoreAsync` to parallel `Task.WhenAll` (preserving result order), enforced `WithCondition` on fallback candidates, and serialized `DashboardDeliveryObserver` writes with warning-level error logging.
+- Fixed `NotifyDashboardMiddleware` empty `RoutePrefix` passthrough, security headers on `401`/`403`, invariant `DateTimeOffset` parsing, UTC normalization, and case-insensitive `EfCoreNotificationLogStore` filtering.
+- Enabled `<GenerateDocumentationFile>true</GenerateDocumentationFile>` and `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` with `ApiCompat` validated against `0.4.0`.
 
 ---
 

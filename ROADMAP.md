@@ -1,8 +1,8 @@
 # RecurPixel.Notify — Roadmap
 
-> Last updated: December 2026
-> Current stable: v0.4.0
-> Next: v0.5.0 (planned)
+> Last updated: January 2027
+> Current stable: v0.5.0
+> Next: v0.6.0 (planned)
 
 ---
 
@@ -13,7 +13,8 @@
 | v0.2.0 | 35 adapters across all channels | Stable |
 | v0.3.0 | Dashboard observability + MSG91 + NotifyResult improvements | Stable |
 | v0.4.0 | Dynamic channel overrides, structured failure handling, Webhook, Google Chat, PagerDuty, ntfy, Pushover, OpenTelemetry | Stable |
-| v0.5.0 | Polly hooks, additional adapters, Dashboard v2 | Planned |
+| v0.5.0 | Email CC/BCC/Reply-To/Attachments, Resend native batch, legacy adapter/orchestrator/dashboard hardening, XML docs & TreatWarningsAsErrors | Stable |
+| v0.6.0 | Polly hooks, additional adapters (Kaleyra, Gupshup, AiSensy), Dashboard v2 | Planned |
 
 ---
 
@@ -249,6 +250,17 @@ public async Task SendAsync(string eventName, NotifyContext ctx)
 
 ## v0.5.0
 
+### Shipped
+
+- **Email CC, BCC, Reply-To & Attachments** — `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`), `EmailMetadataKeys`, fluent `.WithCc()`/`.WithBcc()`/`.WithReplyTo()`/`.WithAttachment()`/`.WithInlineAttachment()`/`.WithMaxAttachmentBytes()`, and `EmailOptions.MaxTotalAttachmentBytes` wired across all 7 email adapters (`Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, `AzureCommEmail`).
+- **Resend Native Batch API** — `POST /emails/batch` (chunks of 100), bypassing to individual `POST /emails` when any payload has attachments.
+- **Legacy Adapter, Orchestrator & Dashboard Hardening** — hardened all 29 legacy adapters (`HttpDeliveryHelper`, `FailureKind`, secret redaction, disposal, bulk distinct-body non-leakage), fixed 6 critical bugs (`Fcm`, `VonageWhatsApp`, `AwsSns`, `TwilioSms`, `TwilioWhatsApp`, `Facebook`), added dynamic SSRF support to `Mattermost`/`RocketChat`, upgraded Meta Graph API defaults to `v25.0`, switched Orchestrator to parallel `Task.WhenAll`, enforced fallback `WithCondition`, serialized `DashboardDeliveryObserver` writes with warning logs, and fixed empty-prefix Dashboard routing/UTC/case-insensitivity.
+- **Quality & Compatibility** — enabled `GenerateDocumentationFile` and `TreatWarningsAsErrors`, cleaned stale repository artifacts, consolidated options, and validated `ApiCompat` against `0.4.0` while preserving `AssemblyVersion` `0.3.0.0`.
+
+---
+
+## v0.6.0
+
 ### What's planned
 
 **Polly hooks (Phase 18)**
@@ -287,7 +299,7 @@ Read-only enhancements on top of the v0.3.0 Dashboard:
 - Provider health indicators — per-provider success rate over the last 24h in the summary row
 - CSV export — download filtered log results from the UI
 
-**Not in v0.5.0 — retry actions:** Resending a failed notification from the dashboard requires storing the original `NotificationPayload` (not currently persisted), reconstructing a valid `NotifyContext`, and solving idempotency. This needs a dedicated design document before any code is written.
+**Not in v0.6.0 — retry actions:** Resending a failed notification from the dashboard requires storing the original `NotificationPayload` (not currently persisted), reconstructing a valid `NotifyContext`, and solving idempotency. This needs a dedicated design document before any code is written.
 
 ---
 
@@ -306,6 +318,13 @@ Read-only enhancements on top of the v0.3.0 Dashboard:
 ---
 
 ## Upgrading
+
+### v0.4.0 → v0.5.0
+
+No breaking changes. Strictly binary- and source-compatible with v0.4.0 (`AssemblyVersion` preserved at `0.3.0.0`).
+
+- Update `RecurPixel.Notify.Sdk` (or individual packages) to `0.5.0`
+- Optionally use `.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, and `.WithInlineAttachment()` on email payloads
 
 ### v0.3.0 → v0.4.0
 
@@ -331,4 +350,4 @@ To opt into dashboard logging:
 
 ---
 
-*RecurPixel.Notify — Roadmap. December 2026.*
+*RecurPixel.Notify — Roadmap. January 2027.*

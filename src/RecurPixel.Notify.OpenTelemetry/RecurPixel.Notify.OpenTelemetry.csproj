@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <HasBaselinePackage>false</HasBaselinePackage>
     <Description>OpenTelemetry tracing and metrics instrumentation extensions for RecurPixel.Notify.</Description>
   </PropertyGroup>
 

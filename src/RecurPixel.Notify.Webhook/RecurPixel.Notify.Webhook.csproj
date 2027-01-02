@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <HasBaselinePackage>false</HasBaselinePackage>
     <Description>Outbound webhook adapter for RecurPixel.Notify with byte-exact HMAC-SHA256 signing, idempotent delivery IDs, 4 KB bounded error snippets, and DNS-resolved SSRF protection.</Description>
   </PropertyGroup>
 

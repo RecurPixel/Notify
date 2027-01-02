@@ -2,7 +2,7 @@ namespace RecurPixel.Notify;
 
 /// <summary>
 /// Fluent builder for <see cref="EventDefinition"/>.
-/// Obtain an instance via <see cref="Options.OrchestratorOptions.DefineEvent"/>.
+/// Obtain an instance via <see cref="OrchestratorOptions.DefineEvent"/>.
 /// </summary>
 public sealed class EventDefinitionBuilder
 {

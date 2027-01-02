@@ -25,7 +25,7 @@ public interface IAdapterRegistrar
 
     /// <summary>
     /// Registers everything the adapter needs into <paramref name="services"/>:
-    /// <see cref="Microsoft.Extensions.Options.IOptions{TOptions}"/>, named
+    /// <c>IOptions&lt;TOptions&gt;</c>, named
     /// <see cref="System.Net.Http.HttpClient"/> (if required), vendor SDK clients
     /// (if required), and the keyed <see cref="INotificationChannel"/> singleton.
     /// </summary>

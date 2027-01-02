@@ -4,6 +4,29 @@ Quick reference for each released version. For comprehensive change details, see
 
 ---
 
+## v0.5.0 (January 2027)
+
+**Email CC/BCC/Reply-To/Attachments, Resend native batch, and full legacy adapter/orchestrator/dashboard hardening.**
+
+**What's new:**
+- `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`), `EmailMetadataKeys`, `EmailOptions.MaxTotalAttachmentBytes` (10 MB default), and fluent `.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, `.WithInlineAttachment()`, and `.WithMaxAttachmentBytes()` extensions in `RecurPixel.Notify.Core` (zero new NuGet packages; `NotificationPayload` stays lean for non-email channels)
+- Wired consistently across all 7 email adapters: `Smtp`, `SendGrid` (case-insensitive `to`/`cc`/`bcc` dedup + multicast bypass), `Mailgun` (`multipart/form-data` vs `form-urlencoded` + inline `cid:` part filename + batch bypass), `Postmark` (10 MB per-email / 50 MB batch limits measured after Base64 expansion + `cid:` prefix), `Resend` (`POST /emails/batch` chunks of 100, bypassing to `POST /emails` when attachments exist), `AwsSes` (`Simple.Attachments` with `MemoryStream` disposal), and `AzureCommEmail` (internal `IAzureCommEmailRichClient` keeping public `IAzureCommEmailClient` unchanged)
+- Sensitive metadata redaction: `email.bcc` and `email.attachments` are stripped from `NotifyResult.Metadata`, `InAppNotification.Metadata`, and Dashboard logs
+- Legacy adapter hardening across all 29 legacy adapters (`HttpDeliveryHelper`, `ResponseHeadersRead`, 4 KB bounded reads, disposal, `FailureKind`/`StatusCode`/`RetryAfter`, secret redaction, `OperationCanceledException` propagation)
+- Critical fixes: `Push.Fcm` (named `FirebaseApp`, DI factory registration, `SendEachAsync` for distinct bulk payloads), `WhatsApp.Vonage` (production v1 flat JSON schema + `UseSandbox`), `Sms.AwsSns` (omit empty `SenderID`), `Sms.Twilio`/`WhatsApp.Twilio` (isolated per-send `TwilioRestClient` via `IHttpClientFactory`), `Facebook` (`Authorization: Bearer`, `messaging_type`, `ApiVersion = "v25.0"`), `WhatsApp.MetaCloud` (`ApiVersion = "v25.0"`), bulk distinct-body non-leakage (`SendGrid`, `Mailgun`, `Sinch`, `OneSignal`, `AzureCommSms`, `Fcm`), HTTP 200 body error checks (`OneSignal`, `Expo`, `Postmark`), and `AzureCommEmail` bare sender
+- `Mattermost` and `RocketChat` now implement `IDynamicNotificationChannel` with split static/dynamic SSRF-guarded clients
+- Orchestrator: parallel `Task.WhenAll` dispatch preserving channel result order, `WithCondition` enforcement on fallback candidates, warning-level hook error logging, `RecurPixel.Notify`-prefixed assembly discovery via `AssemblyLoadContext.Default`, and fallback validation in `ValidateActiveProviders`
+- Dashboard: `DashboardDeliveryObserver` write serialization (`SemaphoreSlim`) + warning logging, empty `RoutePrefix` exact route matching, security headers on `401`/`403`, invariant `DateTimeOffset` parsing, UTC normalization, and case-insensitive `EfCoreNotificationLogStore` queries
+- Build & hygiene: `<GenerateDocumentationFile>true</GenerateDocumentationFile>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`, `.gitattributes`, obsolete artifact cleanup, `publish-nuget.ps1` fixes, and `IntegrationTests.csproj` alignment
+
+**Zero breaking changes.** Strictly binary- and source-compatible with v0.4.0 (`AssemblyVersion` preserved at `0.3.0.0`).
+
+**Package Count:** 45
+
+**Tests:** 575 passing
+
+---
+
 ## v0.4.0 (December 2026)
 
 **Dynamic channel overrides, structured failure handling, 5 new pure-HTTP adapters, and OpenTelemetry.**

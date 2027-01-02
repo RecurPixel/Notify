@@ -12,6 +12,8 @@ All available channel adapters, their configuration fields, native bulk support,
 
 ## Email
 
+All 7 email adapters (`SendGrid`, `Smtp`, `Mailgun`, `Resend`, `Postmark`, `AwsSes`, `AzureCommEmail`) support fluent `.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, `.WithInlineAttachment()`, and `.WithMaxAttachmentBytes()` extensions on `NotificationPayload` (see [Features](features#email-addressing--attachments-v050)).
+
 ### SendGrid
 
 ```bash
@@ -138,7 +140,7 @@ dotnet add package RecurPixel.Notify.Email.Resend
 | `FromEmail` | ✅ | Verified sender email |
 | `FromName` | ❌ | Sender display name |
 
-**Native bulk:** ❌ No — base class loops single sends.
+**Native bulk:** ✅ Yes — up to 100 emails per request via `POST /emails/batch`. Falls back to individual `POST /emails` sends automatically when any payload in the batch includes attachments (Resend's batch API does not support attachments).
 
 ---
 

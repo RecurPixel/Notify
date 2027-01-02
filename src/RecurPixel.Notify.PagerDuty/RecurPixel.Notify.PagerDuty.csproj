@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <HasBaselinePackage>false</HasBaselinePackage>
     <Description>PagerDuty Events API v2 adapter for RecurPixel.Notify supporting US/EU endpoints, trigger/acknowledge/resolve actions, dedup_key correlation, and dynamic overrides.</Description>
   </PropertyGroup>
 

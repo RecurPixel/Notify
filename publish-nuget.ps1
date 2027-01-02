@@ -43,7 +43,7 @@
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string]$ApiKey = "abcdef1234567890", # Placeholder value to avoid empty string. Must be overridden when pushing.
+    [string]$ApiKey = "",
 
     [Parameter()]
     [string]$Source = "https://api.nuget.org/v3/index.json",
@@ -67,7 +67,8 @@ $Configuration = "Release"
 
 # Read version from Directory.Build.props
 [xml]$buildProps = Get-Content (Join-Path $SolutionRoot "Directory.Build.props")
-$Version = $buildProps.Project.PropertyGroup[1].Version
+$versionNode = $buildProps.SelectSingleNode("//Version")
+$Version = if ($versionNode) { $versionNode.InnerText.Trim() } else { $null }
 if (-not $Version) {
     Write-Error "Could not read Version from Directory.Build.props"
     exit 1

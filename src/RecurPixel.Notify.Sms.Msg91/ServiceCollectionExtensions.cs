@@ -9,7 +9,7 @@ namespace RecurPixel.Notify;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="Channels.Msg91SmsChannel"/> and its typed <see cref="System.Net.Http.HttpClient"/>.
+    /// Registers <see cref="Channels.Msg91SmsChannel"/> and its named <see cref="System.Net.Http.HttpClient"/>.
     /// Delegates to <see cref="Msg91SmsRegistrar"/>.
     /// </summary>
     public static IServiceCollection AddMsg91SmsChannel(

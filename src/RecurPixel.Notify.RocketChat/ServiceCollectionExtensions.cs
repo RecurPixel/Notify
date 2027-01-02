@@ -9,7 +9,7 @@ namespace RecurPixel.Notify;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="Channels.RocketChatChannel"/> and its typed <see cref="System.Net.Http.HttpClient"/>.
+    /// Registers <see cref="Channels.RocketChatChannel"/> and its named <see cref="System.Net.Http.HttpClient"/>.
     /// Delegates to <see cref="RocketChatRegistrar"/>.
     /// </summary>
     public static IServiceCollection AddRocketChatChannel(

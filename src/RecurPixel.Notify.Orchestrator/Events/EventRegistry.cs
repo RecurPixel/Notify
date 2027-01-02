@@ -2,7 +2,7 @@ namespace RecurPixel.Notify;
 
 /// <summary>
 /// Stores and retrieves <see cref="EventDefinition"/> instances by name.
-/// Populated at startup via <see cref="Options.OrchestratorOptions.DefineEvent"/>.
+/// Populated at startup via <see cref="OrchestratorOptions.DefineEvent"/>.
 /// </summary>
 internal sealed class EventRegistry
 {

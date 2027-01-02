@@ -6,12 +6,12 @@ namespace RecurPixel.Notify.Diagnostics;
 public static class NotifyDiagnostics
 {
     /// <summary>
-    /// Name of the <see cref="System.Diagnostics.ActivitySource"/> used for notification delivery tracing.
+    /// Name of the <c>System.Diagnostics.ActivitySource</c> used for notification delivery tracing.
     /// </summary>
     public const string ActivitySourceName = "RecurPixel.Notify";
 
     /// <summary>
-    /// Name of the <see cref="System.Diagnostics.Metrics.Meter"/> used for notification delivery metrics.
+    /// Name of the <c>System.Diagnostics.Metrics.Meter</c> used for notification delivery metrics.
     /// </summary>
     public const string MeterName = "RecurPixel.Notify";
 }

@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <HasBaselinePackage>false</HasBaselinePackage>
     <Description>ntfy HTTP notification adapter for RecurPixel.Notify supporting ntfy.sh and self-hosted servers, Bearer/Basic auth, headers (Title, Priority, Tags, Click, Markdown), dynamic overrides, and SSRF protection.</Description>
   </PropertyGroup>
 

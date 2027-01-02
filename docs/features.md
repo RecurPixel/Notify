@@ -8,6 +8,32 @@ nav_order: 5
 
 ---
 
+## Email Addressing & Attachments (v0.5.0)
+
+`NotificationPayload` stays lean for non-email channels. Email-specific addressing and attachments are attached via fluent extension methods in `namespace RecurPixel.Notify`:
+
+```csharp
+var payload = new NotificationPayload
+{
+    To = "alice@example.com",
+    Subject = "Invoice #1042",
+    Body = "<p>See attached. <img src=\"cid:logo\" /></p>"
+}
+.WithCc("billing@example.com")
+.WithBcc("audit@example.com")
+.WithReplyTo("support@example.com")
+.WithAttachment(EmailAttachment.FromBytes("invoice.pdf", pdfBytes, "application/pdf"))
+.WithInlineAttachment("logo.png", logoBytes, "image/png", "logo");
+```
+
+- Use `EmailAttachment.FromBytes(...)` or bounded `EmailAttachment.FromStreamAsync(..., maxBytes, ct)`.
+- Configure the global ceiling via `EmailOptions.MaxTotalAttachmentBytes` (default: 10 MB) or override per payload with `.WithMaxAttachmentBytes(...)`.
+- Violations (CRLF injection, unsafe filenames, or oversized attachments) return non-retryable `FailureKind.InvalidPayload`.
+- Supported across all 7 email adapters (`Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, `AzureCommEmail`). Non-email channels ignore `email.*` metadata silently.
+- `email.bcc` and `email.attachments` are stripped from `NotifyResult.Metadata`, `InAppNotification.Metadata`, and Dashboard logs.
+
+---
+
 ## Inspecting Results
 
 Both `TriggerAsync` and direct channel sends return result objects that let you inspect success/failure per channel.

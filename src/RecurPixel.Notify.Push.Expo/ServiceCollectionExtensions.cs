@@ -9,7 +9,7 @@ namespace RecurPixel.Notify;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="Channels.ExpoChannel"/> and its typed <see cref="System.Net.Http.HttpClient"/>.
+    /// Registers <see cref="Channels.ExpoChannel"/> and its named <see cref="System.Net.Http.HttpClient"/>.
     /// Delegates to <see cref="ExpoRegistrar"/>.
     /// </summary>
     public static IServiceCollection AddExpoChannel(

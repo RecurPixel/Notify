@@ -4,6 +4,40 @@ All notable changes to RecurPixel.Notify will be documented here.
 
 ---
 
+## [0.5.0] — January 2027
+
+### Additive Public API (`RecurPixel.Notify.Core`)
+
+- `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`, cross-platform `Path.GetFileName` sanitization, CR/LF/NUL rejection, inline `ContentId` support)
+- `EmailMetadataKeys` (`Cc`, `Bcc`, `ReplyTo`, `Attachments`, `MaxAttachmentBytes`)
+- `EmailPayloadExtensions` (`.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, `.WithInlineAttachment()`, `.WithMaxAttachmentBytes()`, `DefaultMaxTotalAttachmentBytes = 10 MB`)
+- `EmailOptions.MaxTotalAttachmentBytes`
+- Provider options additions: `SmtpOptions.TimeoutSeconds`, `MailgunOptions.Region`/`BaseUrl`, `SinchOptions.Region`/`BaseUrl`, `ApnsOptions.UseSandbox`, `MetaCloudOptions.ApiVersion` (`"v25.0"`), `FacebookOptions.ApiVersion` (`"v25.0"`)/`MessagingType` (`"UPDATE"`), `VonageWhatsAppOptions.UseSandbox`/`BaseUrl`, `InAppOptions.UseHandler` `CancellationToken` overloads, and dynamic/SSRF flags on `MattermostOptions` and `RocketChatOptions`
+- `AddApnsChannel`, `AddFcmChannel`, `AddTwilioWhatsAppChannel`, and `AddMetaCloudWhatsAppChannel` registration aliases
+
+### Email Adapters & Resend Batch
+
+- Wired CC, BCC, Reply-To, regular attachments, and inline `cid:` attachments consistently across `Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, and `AzureCommEmail`
+- `SendGrid`: case-insensitive deduplication across `to`/`cc`/`bcc`; bypasses multicast when rich fields or distinct bodies are present
+- `Mailgun`: switches to `MultipartFormDataContent` only when attachments exist (using `ContentId` as filename for inline parts); bypasses bulk when rich fields are present
+- `Postmark`: enforces 10 MB per-email and 50 MB batch limits measured after Base64 expansion; prefixes inline `ContentID` with `cid:`
+- `Resend`: added native `POST /emails/batch` (chunks of 100), bypassing to individual `POST /emails` when any payload in the batch includes attachments
+- `AwsSes`: uses `EmailContent.Simple.Attachments` with `MemoryStream` disposal in `finally`
+- `AzureCommEmail`: added internal `IAzureCommEmailRichClient` keeping public `IAzureCommEmailClient` unchanged for `ApiCompat`
+- Redacted `email.bcc` and `email.attachments` from `NotifyResult.Metadata`, `InAppNotification.Metadata`, and Dashboard logs
+
+### Hardening & Fixes
+
+- Hardened all 29 legacy adapters with `HttpDeliveryHelper`, `ResponseHeadersRead`, 4 KB bounded reads, disposal, `FailureKind`/`StatusCode`/`RetryAfter`, secret redaction, and `OperationCanceledException` propagation
+- Fixed critical issues in `Fcm`, `VonageWhatsApp`, `AwsSns`, `TwilioSms`, `TwilioWhatsApp`, and `Facebook`
+- Fixed bulk distinct-body cross-recipient leakage in `SendGrid`, `Mailgun`, `Sinch`, `OneSignal`, `AzureCommSms`, and `Fcm`
+- Upgraded `Mattermost` and `RocketChat` to `IDynamicNotificationChannel` with split static/dynamic SSRF-guarded clients
+- `NotifyService`: parallel `Task.WhenAll` preserving result order, fallback `WithCondition` enforcement, warning-level hook error logging
+- `Dashboard` & `Dashboard.EfCore`: serialized `DashboardDeliveryObserver` writes with warning logging, fixed empty `RoutePrefix` passthrough, security headers on `401`/`403`, invariant `DateTimeOffset` parsing, UTC normalization, and case-insensitive filtering
+- Build & hygiene: enabled `GenerateDocumentationFile` and `TreatWarningsAsErrors`, removed obsolete artifacts, consolidated `MessagingProviderOptions.cs`, added `.gitattributes`, fixed `publish-nuget.ps1`, aligned `IntegrationTests.csproj`, and bumped `ApiCompat` baseline to `0.4.0`
+
+---
+
 ## [0.4.0] — December 2026
 
 ### New Packages

@@ -4,7 +4,7 @@ namespace RecurPixel.Notify;
 /// Receives a callback after every notification send attempt.
 /// Register implementations in DI — the Orchestrator discovers and invokes all of them.
 /// Used by <c>RecurPixel.Notify.Dashboard</c> to auto-wire log storage without requiring
-/// changes to <see cref="OrchestratorOptions"/>.
+/// changes to <c>OrchestratorOptions</c>.
 /// </summary>
 /// <remarks>
 /// Implementations are typically registered as singletons.

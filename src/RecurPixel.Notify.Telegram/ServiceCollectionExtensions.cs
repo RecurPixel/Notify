@@ -20,7 +20,7 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers <see cref="Channels.TelegramChannel"/> and its typed <see cref="System.Net.Http.HttpClient"/>.
+    /// Registers <see cref="Channels.TelegramChannel"/> and its named <see cref="System.Net.Http.HttpClient"/>.
     /// Delegates to <see cref="TelegramRegistrar"/>.
     /// </summary>
     public static IServiceCollection AddTelegramChannel(

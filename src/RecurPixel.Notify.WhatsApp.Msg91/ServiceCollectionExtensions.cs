@@ -9,7 +9,7 @@ namespace RecurPixel.Notify;
 public static class Msg91WhatsAppServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="Channels.Msg91WhatsAppChannel"/> and its typed <see cref="System.Net.Http.HttpClient"/>.
+    /// Registers <see cref="Channels.Msg91WhatsAppChannel"/> and its named <see cref="System.Net.Http.HttpClient"/>.
     /// Delegates to <see cref="Msg91WhatsAppRegistrar"/>.
     /// </summary>
     public static IServiceCollection AddMsg91WhatsAppChannel(

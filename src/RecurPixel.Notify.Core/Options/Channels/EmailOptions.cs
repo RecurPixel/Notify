@@ -32,11 +32,18 @@ public class EmailOptions
     /// </summary>
     public long? MaxTotalAttachmentBytes { get; set; }
 
+    /// <summary>SendGrid email provider options.</summary>
     public SendGridOptions? SendGrid { get; set; }
+    /// <summary>SMTP email provider options.</summary>
     public SmtpOptions? Smtp { get; set; }
+    /// <summary>Mailgun email provider options.</summary>
     public MailgunOptions? Mailgun { get; set; }
+    /// <summary>Resend email provider options.</summary>
     public ResendOptions? Resend { get; set; }
+    /// <summary>Postmark email provider options.</summary>
     public PostmarkOptions? Postmark { get; set; }
+    /// <summary>AWS SES email provider options.</summary>
     public AwsSesOptions? AwsSes { get; set; }
+    /// <summary>Azure Communication Services Email provider options.</summary>
     public AzureCommEmailOptions? AzureCommEmail { get; set; }
 }

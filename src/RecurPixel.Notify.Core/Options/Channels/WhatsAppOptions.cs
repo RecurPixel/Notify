@@ -17,8 +17,12 @@ public class WhatsAppOptions
     /// <summary>Named provider routing table.</summary>
     public Dictionary<string, NamedProviderDefinition>? Providers { get; set; }
 
+    /// <summary>Twilio WhatsApp provider options.</summary>
     public TwilioOptions? Twilio { get; set; }
+    /// <summary>Meta Cloud WhatsApp provider options.</summary>
     public MetaCloudOptions? MetaCloud { get; set; }
+    /// <summary>Vonage WhatsApp provider options.</summary>
     public VonageWhatsAppOptions? Vonage { get; set; }
+    /// <summary>MSG91 WhatsApp provider options.</summary>
     public Msg91WhatsAppOptions? Msg91 { get; set; }
 }

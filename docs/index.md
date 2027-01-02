@@ -10,8 +10,10 @@ permalink: /
 A modular, DI-native NuGet notification library for ASP.NET Core. Drop it in. Bring your own API keys. Own your data.
 {: .fs-6 .fw-300 }
 
-**v0.4.0** — 45 packages across 19+ channels
+**v0.5.0** — 45 packages across 19+ channels
 {: .fs-5 }
+
+Used in production by [8080.sh](https://8080.sh).
 
 [Get Started](getting-started){: .btn .btn-primary .fs-5 .mb-4 .mb-md-0 .mr-2 }
 [Quick Start](quick-start){: .btn .fs-5 .mb-4 .mb-md-0 }

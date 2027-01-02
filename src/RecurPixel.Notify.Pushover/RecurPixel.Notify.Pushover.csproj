@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <HasBaselinePackage>false</HasBaselinePackage>
     <Description>Pushover Messages API adapter for RecurPixel.Notify supporting priorities (-2 to 2 with emergency retry/expire), sounds, supplementary URLs, devices, and dynamic overrides.</Description>
   </PropertyGroup>
 

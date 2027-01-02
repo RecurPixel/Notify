@@ -18,7 +18,15 @@ nav_order: 10
 
 ---
 
-## v0.5.0 — Planned
+## v0.5.0 — Shipped
+
+- **Email CC, BCC, Reply-To & Attachments** — `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`), `EmailMetadataKeys`, and fluent `.WithCc()` / `.WithBcc()` / `.WithReplyTo()` / `.WithAttachment()` / `.WithInlineAttachment()` / `.WithMaxAttachmentBytes()` extensions in `RecurPixel.Notify.Core`, wired across all 7 email adapters (`Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, `AzureCommEmail`) with `email.bcc`/`email.attachments` redaction.
+- **Resend Native Batch API** — `POST /emails/batch` in chunks of 100, bypassing to individual `POST /emails` when attachments are present.
+- **Legacy Adapter, Orchestrator & Dashboard Hardening** — hardened all 29 legacy adapters, fixed 6 critical bugs (`Fcm`, `VonageWhatsApp`, `AwsSns`, `TwilioSms`, `TwilioWhatsApp`, `Facebook`), added dynamic SSRF support to `Mattermost`/`RocketChat`, updated Meta Graph API defaults to `v25.0`, switched Orchestrator to parallel `Task.WhenAll`, enforced fallback `WithCondition`, serialized `DashboardDeliveryObserver` writes with warning logs, and enabled `GenerateDocumentationFile` + `TreatWarningsAsErrors`.
+
+---
+
+## v0.6.0 — Planned
 
 ### Phase 18 — Polly Resilience Hooks
 
@@ -68,7 +76,7 @@ Read-only enhancements to the [Dashboard](dashboard) introduced in v0.3.0:
 - **CSV export** — download filtered log results from the UI
 
 {: .warning }
-> **Retry actions are not in v0.5.0.** Resending a failed notification from the dashboard requires storing the original payload (not currently persisted) and solving idempotency. This needs a design document before any implementation.
+> **Retry actions are not in v0.6.0.** Resending a failed notification from the dashboard requires storing the original payload (not currently persisted) and solving idempotency. This needs a design document before any implementation.
 
 ---
 

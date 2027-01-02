@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <HasBaselinePackage>false</HasBaselinePackage>
     <Description>Google Chat incoming webhook adapter for RecurPixel.Notify with text, cardsV2, threadKey support, dynamic overrides, and SSRF protection.</Description>
   </PropertyGroup>
 
