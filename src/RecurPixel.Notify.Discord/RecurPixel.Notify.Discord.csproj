@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Discord adapter for RecurPixel.Notify. Send notifications to Discord channels via webhooks with embeds, mentions, and formatted messages.</Description>
+    <Description>Discord incoming webhook adapter for RecurPixel.Notify with dynamic overrides, bounded error reads, and SSRF protection.</Description>
   </PropertyGroup>
 
   <ItemGroup>

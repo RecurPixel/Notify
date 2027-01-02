@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Firebase Cloud Messaging (FCM) push adapter for RecurPixel.Notify. Send push notifications to Android and cross-platform apps with multicast and topic-based targeting.</Description>
+    <Description>Firebase Cloud Messaging (FCM) push adapter for RecurPixel.Notify. Supports single sends, multicast for uniform payloads, and SendEachAsync for distinct bulk payloads.</Description>
   </PropertyGroup>
 
   <ItemGroup>

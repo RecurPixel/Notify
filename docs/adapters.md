@@ -12,7 +12,18 @@ All available channel adapters, their configuration fields, native bulk support,
 
 ## Email
 
-All 7 email adapters (`SendGrid`, `Smtp`, `Mailgun`, `Resend`, `Postmark`, `AwsSes`, `AzureCommEmail`) support fluent `.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, `.WithInlineAttachment()`, and `.WithMaxAttachmentBytes()` extensions on `NotificationPayload` (see [Features](features#email-addressing--attachments-v050)).
+All 7 email adapters (`SendGrid`, `Smtp`, `Mailgun`, `Resend`, `Postmark`, `AwsSes`, `AzureCommEmail`) support fluent `.WithCc()`, `.WithBcc()`, `.WithReplyTo()`, `.WithAttachment()`, `.WithInlineAttachment()`, and `.WithMaxAttachmentBytes()` extensions on `NotificationPayload` (see [Features](features#email-addressing--attachments-v050)). Configure the global ceiling via `EmailOptions.MaxTotalAttachmentBytes` (default: 10 MB).
+
+**Shared Email Metadata Keys:**
+
+| Key | Description |
+|---|---|
+| `is_html` | Optional `"true"` / `"false"` override for HTML vs plain-text detection (auto-detected when omitted) |
+| `email.cc` | CC email addresses (set via `.WithCc(...)`) |
+| `email.bcc` | BCC email addresses (set via `.WithBcc(...)`; stripped from results/logs) |
+| `email.reply_to` | Reply-To address (set via `.WithReplyTo(...)`) |
+| `email.attachments` | `EmailAttachment` list (set via `.WithAttachment(...)` / `.WithInlineAttachment(...)`; stripped from results/logs) |
+| `email.max_attachment_bytes` | Per-payload raw attachment byte ceiling (set via `.WithMaxAttachmentBytes(...)`) |
 
 ### SendGrid
 
@@ -39,15 +50,7 @@ dotnet add package RecurPixel.Notify.Email.SendGrid
 
 **Payload fields used:** `To` (recipient email), `Subject`, `Body` (HTML supported).
 
-**Native bulk:** ✅ Yes — up to 1,000 recipients per API call. `SendBulkAsync` uses the SendGrid batch endpoint automatically.
-
-**Metadata keys:**
-
-| Key | Description |
-|---|---|
-| `html` | Set to `"false"` to send plain text instead of HTML |
-| `reply_to` | Reply-to email address |
-| `categories` | Comma-separated SendGrid categories for analytics |
+**Native bulk:** ✅ Yes — up to 1,000 recipients per API call when body is uniform and no CC/BCC/Reply-To/attachments are set. Falls back to individual sends otherwise.
 
 ---
 
@@ -81,6 +84,7 @@ dotnet add package RecurPixel.Notify.Email.Smtp
 | `UseSsl` | ✅ | Enable TLS/SSL |
 | `FromEmail` | ✅ | Sender email address |
 | `FromName` | ❌ | Sender display name |
+| `TimeoutSeconds` | ❌ | SMTP send timeout in seconds (default `30`) |
 
 **Native bulk:** ❌ No — base class loops single sends with a concurrency cap.
 
@@ -112,6 +116,7 @@ dotnet add package RecurPixel.Notify.Email.Mailgun
 | `FromEmail` | ✅ | Sender email |
 | `FromName` | ❌ | Sender display name |
 | `Region` | ❌ | `"us"` (default) or `"eu"` |
+| `BaseUrl` | ❌ | Optional explicit Mailgun API base URL (overrides `Region`) |
 
 **Native bulk:** ✅ Yes — uses Mailgun's recipient variables API.
 
@@ -198,7 +203,7 @@ dotnet add package RecurPixel.Notify.Email.AwsSes
 | `FromEmail` | ✅ | SES-verified sender email |
 | `FromName` | ❌ | Sender display name |
 
-**Native bulk:** ✅ Yes — uses the SES bulk email API.
+**Native bulk:** ❌ No — base class loops single sends.
 
 ---
 
@@ -281,7 +286,7 @@ dotnet add package RecurPixel.Notify.Sms.Vonage
 | `ApiSecret` | ✅ | Vonage API secret |
 | `FromNumber` | ✅ | Sender ID or phone number |
 
-**Native bulk:** ✅ Yes — uses Vonage bulk SMS API.
+**Native bulk:** ❌ No — base class loops single sends.
 
 ---
 
@@ -307,6 +312,8 @@ dotnet add package RecurPixel.Notify.Sms.Sinch
 | `ServicePlanId` | ✅ | Sinch service plan ID |
 | `ApiToken` | ✅ | Sinch API token |
 | `FromNumber` | ✅ | Sinch virtual phone number |
+| `Region` | ❌ | `"us"` (default), `"eu"`, `"au"`, `"br"`, or `"ca"` |
+| `BaseUrl` | ❌ | Optional explicit Sinch SMS API base URL (overrides `Region`) |
 
 **Native bulk:** ✅ Yes — uses Sinch batch SMS API.
 
@@ -350,7 +357,7 @@ dotnet add package RecurPixel.Notify.Sms.MessageBird
   "Provider": "messagebird",
   "MessageBird": {
     "ApiKey": "xxxxxxxxxx",
-    "FromNumber": "YourApp"
+    "Originator": "YourApp"
   }
 }
 ```
@@ -358,7 +365,7 @@ dotnet add package RecurPixel.Notify.Sms.MessageBird
 | Field | Required | Description |
 |---|---|---|
 | `ApiKey` | ✅ | MessageBird API key |
-| `FromNumber` | ✅ | Sender name or phone number |
+| `Originator` | ✅ | Sender name or phone number |
 
 **Native bulk:** ❌ No — base class loops single sends.
 
@@ -388,8 +395,9 @@ dotnet add package RecurPixel.Notify.Sms.AwsSns
 | `SecretKey` | ✅ | AWS secret access key |
 | `Region` | ✅ | AWS region |
 | `SenderId` | ❌ | SMS sender ID (alphanumeric, supported regions only) |
+| `SmsType` | ❌ | `"Transactional"` (default) or `"Promotional"` |
 
-**Native bulk:** ✅ Yes — publishes to SNS topic for fan-out.
+**Native bulk:** ❌ No — sends per-phone `PublishRequest`; base class loops.
 
 ---
 
@@ -470,17 +478,9 @@ dotnet add package RecurPixel.Notify.Push.Fcm
 | `ProjectId` | ✅ | Firebase project ID |
 | `ServiceAccountJson` | ✅ | Full service account JSON (as a string) |
 
-**Native bulk:** ✅ Yes — uses FCM multicast, up to 500 device tokens per call.
+**Native bulk:** ✅ Yes — uses FCM multicast (up to 500 tokens/call) for uniform payloads and `SendEachAsync` for distinct payloads.
 
 **Payload fields:** `To` = device registration token. `Subject` = notification title. `Body` = notification body.
-
-**Metadata keys:**
-
-| Key | Description |
-|---|---|
-| `image_url` | URL of image to show in the notification |
-| `click_action` | Android intent / iOS category |
-| `data` | JSON string of custom key-value data payload |
 
 ---
 
@@ -508,18 +508,9 @@ dotnet add package RecurPixel.Notify.Push.Apns
 | `TeamId` | ✅ | Apple Developer Team ID |
 | `BundleId` | ✅ | App bundle identifier |
 | `PrivateKey` | ✅ | Contents of the `.p8` private key file |
+| `UseSandbox` | ❌ | Use `api.sandbox.push.apple.com` instead of production (default `false`) |
 
 **Native bulk:** ❌ No — APNs is one notification per HTTP/2 request. Base class loops.
-
-**Metadata keys:**
-
-| Key | Description |
-|---|---|
-| `badge` | Badge count to display on app icon |
-| `sound` | Sound name, or `"default"` |
-| `content_available` | `"1"` for silent/background push |
-| `mutable_content` | `"1"` to allow notification service extension |
-| `category` | APNs category identifier |
 
 ---
 
@@ -622,15 +613,9 @@ dotnet add package RecurPixel.Notify.WhatsApp.MetaCloud
 |---|---|---|
 | `PhoneNumberId` | ✅ | Meta Business phone number ID |
 | `AccessToken` | ✅ | Permanent system user access token |
+| `ApiVersion` | ❌ | Meta Graph API version (default `"v25.0"`) |
 
 **Native bulk:** ❌ No — Meta policy restricts bulk WhatsApp sends. Base class loops.
-
-**Metadata keys:**
-
-| Key | Description |
-|---|---|
-| `template_name` | Name of an approved WhatsApp message template |
-| `template_language` | Language code for the template (e.g. `en_US`) |
 
 ---
 
@@ -656,6 +641,8 @@ dotnet add package RecurPixel.Notify.WhatsApp.Vonage
 | `ApiKey` | ✅ | Vonage API key |
 | `ApiSecret` | ✅ | Vonage API secret |
 | `FromNumber` | ✅ | WhatsApp-enabled number registered with Vonage |
+| `UseSandbox` | ❌ | Use `messages-sandbox.nexmo.com` instead of production (default `false`) |
+| `BaseUrl` | ❌ | Optional explicit Vonage Messages API endpoint URL |
 
 **Payload fields:** `To` = recipient phone number. `Subject` and `Body` are combined as the message text.
 
@@ -840,11 +827,17 @@ dotnet add package RecurPixel.Notify.Mattermost
 
 | Field | Required | Description |
 |---|---|---|
-| `WebhookUrl` | ✅ | Incoming webhook URL from Mattermost integrations |
+| `WebhookUrl` | ❌* | Incoming webhook URL from Mattermost integrations (*required unless `AllowDynamicOverrides = true`) |
 | `Username` | ❌ | Override the bot display name |
 | `Channel` | ❌ | Override the target channel (e.g. `town-square`) |
+| `AllowDynamicOverrides` | ❌ | Register without a static URL for per-call dynamic overrides |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback hosts on SSRF-guarded sends (default `false`) |
+| `AllowHttp` | ❌ | Allow plaintext `http://` webhook URLs on dynamic overrides (default `false`) |
 
 **Payload fields:** `Subject` = bold header. `Body` = message text. Formatted as Markdown.
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = webhook URL via SSRF-guarded `mattermost:dynamic` client). Redacts webhook URL from errors.
 
 **Native bulk:** ❌ No — one message per webhook call.
 
@@ -866,11 +859,17 @@ dotnet add package RecurPixel.Notify.RocketChat
 
 | Field | Required | Description |
 |---|---|---|
-| `WebhookUrl` | ✅ | Incoming webhook URL from Rocket.Chat administration |
+| `WebhookUrl` | ❌* | Incoming webhook URL from Rocket.Chat administration (*required unless `AllowDynamicOverrides = true`) |
 | `Username` | ❌ | Override the bot display name |
 | `Channel` | ❌ | Override the target channel (e.g. `#general`) |
+| `AllowDynamicOverrides` | ❌ | Register without a static URL for per-call dynamic overrides |
+| `EnableStaticSsrfGuard` | ❌ | Opt-in SSRF guard on static sends (default `false`) |
+| `AllowPrivateNetworks` | ❌ | Allow private/loopback hosts on SSRF-guarded sends (default `false`) |
+| `AllowHttp` | ❌ | Allow plaintext `http://` webhook URLs on dynamic overrides (default `false`) |
 
 **Payload fields:** `Subject` = bold header. `Body` = message text. Formatted as Markdown.
+
+**Dynamic overrides:** Implements `IDynamicNotificationChannel` (`Destination` = webhook URL via SSRF-guarded `rocketchat:dynamic` client). Redacts webhook URL from errors.
 
 **Native bulk:** ❌ No — one message per webhook call.
 
@@ -925,6 +924,8 @@ dotnet add package RecurPixel.Notify.Facebook
 | Field | Required | Description |
 |---|---|---|
 | `PageAccessToken` | ✅ | Facebook Page access token |
+| `ApiVersion` | ❌ | Meta Graph API version (default `"v25.0"`) |
+| `MessagingType` | ❌ | Messenger `messaging_type` (default `"UPDATE"`; overridable via `Metadata["messaging_type"]`) |
 
 **Payload fields:** `To` = recipient's Facebook page-scoped user ID (PSID). `Body` = message text.
 
@@ -994,7 +995,7 @@ The InApp channel does not call an external API and has no JSON config section. 
 builder.Services.AddInAppChannel(opts =>
     opts.UseHandler<IApplicationDbContext>(async (notification, db) =>
     {
-        await db.InAppNotifications.AddAsync(new InAppNotification
+        await db.InAppNotifications.AddAsync(new AppNotification
         {
             UserId    = notification.UserId,
             Title     = notification.Subject ?? string.Empty,
@@ -1182,15 +1183,15 @@ dotnet add package RecurPixel.Notify.Pushover
 | Channel | Provider | Native Bulk | Limit |
 |---|---|---|---|
 | Email | SendGrid | ✅ | 1,000/call |
-| Email | AwsSes | ✅ | Batch API |
-| Email | Postmark | ✅ | Batch endpoint |
+| Email | AwsSes | ❌ | Loop |
+| Email | Postmark | ✅ | 500/call (50 MB Base64) |
 | Email | Mailgun | ✅ | Recipient variables |
 | Email | AzureCommEmail | ❌ | Loop |
-| Email | Resend | ❌ | Loop |
+| Email | Resend | ✅ | 100/call (no attachments) |
 | Email | SMTP | ❌ | Loop |
 | SMS | Twilio | ❌ | Loop |
-| SMS | Vonage | ✅ | Bulk SMS API |
-| SMS | AwsSns | ✅ | Topic publish |
+| SMS | Vonage | ❌ | Loop |
+| SMS | AwsSns | ❌ | Loop |
 | SMS | AzureCommSms | ✅ | 100/call |
 | SMS | Sinch | ✅ | Batch SMS API |
 | SMS | MSG91 | ❌ | Loop |

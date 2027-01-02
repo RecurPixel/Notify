@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>WhatsApp messaging adapter for RecurPixel.Notify via Meta Cloud API. Send WhatsApp messages and templated notifications directly through Meta's official Cloud API.</Description>
+    <Description>WhatsApp messaging adapter for RecurPixel.Notify via Meta Cloud API. Send text messages directly through Meta's official Graph API.</Description>
   </PropertyGroup>
 
   <ItemGroup>

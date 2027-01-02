@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>SendGrid email adapter for RecurPixel.Notify. Supports single and bulk send with native multicast functionality, template variables, and transactional email.</Description>
+    <Description>SendGrid email adapter for RecurPixel.Notify. Supports CC, BCC, Reply-To, regular and inline cid: attachments, recipient deduplication, and native batch sending.</Description>
   </PropertyGroup>
 
   <ItemGroup>

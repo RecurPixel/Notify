@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>SMTP email adapter for RecurPixel.Notify. Compatible with Office 365, Gmail, Amazon SES, and self-hosted servers. Supports TLS/SSL with flexible authentication.</Description>
+    <Description>SMTP email adapter for RecurPixel.Notify. Supports TLS/SSL, optional authentication (unauthenticated relays), CC, BCC, Reply-To, and regular and inline cid: attachments.</Description>
   </PropertyGroup>
 
   <ItemGroup>

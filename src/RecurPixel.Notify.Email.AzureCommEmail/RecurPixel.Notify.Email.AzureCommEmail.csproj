@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Azure Communication Services email notification provider for RecurPixel.Notify.</Description>
+    <Description>Azure Communication Services Email adapter for RecurPixel.Notify. Supports CC, BCC, Reply-To, and regular and inline cid: attachments.</Description>
   </PropertyGroup>
 
   <ItemGroup>

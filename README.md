@@ -252,7 +252,7 @@ Auto-registration is now driven by one `IAdapterRegistrar` per adapter package. 
 
 ---
 
-## What's Coming in v0.5.0
+## What's Coming in v0.6.0
 
 - **Polly hooks** — expose `IHttpClientBuilder` per adapter for user-owned resilience policies
 - **Additional adapters** — `Sms.Kaleyra`, `WhatsApp.Gupshup`, `WhatsApp.AiSensy`, community-submitted

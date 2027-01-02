@@ -26,20 +26,20 @@ That's it! The workflow will use this key to push all packages.
 ### Step 1: Create a Git tag
 
 ```bash
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.5.0
+git push origin v0.5.0
 ```
 
 Or update `Directory.Build.props` first:
 ```xml
-<Version>0.4.0</Version>
+<Version>0.5.0</Version>
 ```
 
 ### Step 2: Create GitHub Release
 
 1. Go to: **Code → Releases → Draft a new release**
-2. **Choose a tag**: select `v0.4.0`
-3. **Release title**: `v0.4.0`
+2. **Choose a tag**: select `v0.5.0`
+3. **Release title**: `v0.5.0`
 4. **Describe this release**: Copy from [CHANGELOG.md](changelogs/CHANGELOG.md)
 5. **Pre-release**: Check this for beta/alpha versions
 6. Click **Publish release**

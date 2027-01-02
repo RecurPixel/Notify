@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Resend email notification provider for RecurPixel.Notify.</Description>
+    <Description>Resend email adapter for RecurPixel.Notify. Supports CC, BCC, Reply-To, regular and inline cid: attachments, and native /emails/batch sending (auto-fallback when attachments are present).</Description>
   </PropertyGroup>
 
   <ItemGroup>

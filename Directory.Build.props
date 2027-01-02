@@ -27,7 +27,8 @@
     <PackageProjectUrl>https://github.com/RecurPixel/Notify</PackageProjectUrl>
     <RepositoryUrl>https://github.com/RecurPixel/Notify.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>notifications;email;sms;push;whatsapp;slack;discord;teams;telegram</PackageTags>
+    <PackageTags>notifications;email;attachments;sms;push;whatsapp;slack;discord;teams;telegram;webhook;opentelemetry;dashboard;dotnet</PackageTags>
+    <PackageReleaseNotes>v0.5.0: Email CC/BCC/Reply-To/Attachments across all 7 email adapters, Resend native /emails/batch, legacy adapter/orchestrator/dashboard hardening, parallel dispatch, XML docs, and TreatWarningsAsErrors. Full notes: https://github.com/RecurPixel/Notify/blob/main/RELEASES.md#v050-january-2027</PackageReleaseNotes>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>logo.png</PackageIcon>
     

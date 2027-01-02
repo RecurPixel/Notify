@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>AWS SES email notification provider for RecurPixel.Notify.</Description>
+    <Description>AWS SES v2 email adapter for RecurPixel.Notify. Supports CC, BCC, Reply-To, and regular and inline cid: attachments.</Description>
   </PropertyGroup>
 
   <ItemGroup>

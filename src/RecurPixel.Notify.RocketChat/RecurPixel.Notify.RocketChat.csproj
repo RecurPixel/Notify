@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Rocket.Chat notification channel provider for RecurPixel.Notify.</Description>
+    <Description>Rocket.Chat incoming webhook adapter for RecurPixel.Notify with dynamic overrides, bounded error reads, and SSRF protection.</Description>
   </PropertyGroup>
 
   <ItemGroup>

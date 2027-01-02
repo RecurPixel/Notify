@@ -107,6 +107,16 @@ See [Usage Tiers](usage-tiers) to understand which option fits your use case.
 
 ---
 
+## What's New in v0.5.0
+
+- **Email CC, BCC, Reply-To & Attachments** — `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`), `EmailMetadataKeys`, `EmailOptions.MaxTotalAttachmentBytes` (10 MB default), and fluent `.WithCc()` / `.WithBcc()` / `.WithReplyTo()` / `.WithAttachment()` / `.WithInlineAttachment()` / `.WithMaxAttachmentBytes()` extensions across all 7 email adapters (`Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, `AzureCommEmail`) with `email.bcc`/`email.attachments` redaction.
+- **Resend Native Batch API** — `POST /emails/batch` (chunks of 100), falling back to individual `POST /emails` when attachments are present.
+- **Legacy Adapter, Orchestrator & Dashboard Hardening** — hardened all 29 legacy adapters, fixed 6 critical bugs (`Fcm`, `VonageWhatsApp`, `AwsSns`, `TwilioSms`, `TwilioWhatsApp`, `Facebook`), added dynamic SSRF support to `Mattermost`/`RocketChat`, updated Meta Graph API defaults to `v25.0`, switched Orchestrator to parallel `Task.WhenAll`, enforced fallback `WithCondition`, serialized `DashboardDeliveryObserver` writes with warning logs, and enabled `GenerateDocumentationFile` + `TreatWarningsAsErrors`.
+
+**No breaking changes.** Strictly binary- and source-compatible with v0.4.0 (`AssemblyVersion` preserved at `0.3.0.0`).
+
+---
+
 ## What's New in v0.4.0
 
 - **Dynamic Channel Overrides** — `NotificationChannelOverride`, `IDynamicNotificationChannel`, and `NotifyContext.ChannelOverrides` on `Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, and `Pushover`
@@ -133,7 +143,7 @@ See [Usage Tiers](usage-tiers) to understand which option fits your use case.
 
 ---
 
-## Coming in v0.5.0
+## Coming in v0.6.0
 
 - **Polly Resilience Hooks** — expose `IHttpClientBuilder` per adapter so you attach your own Polly policies
 - **Additional Adapters** — Kaleyra SMS, Gupshup WhatsApp, AiSensy WhatsApp

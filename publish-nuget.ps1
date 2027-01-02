@@ -87,8 +87,13 @@ Write-Host ""
 
 # --- Validation ---
 
-if (-not $PackOnly -and -not $ApiKey) {
+if (-not $PackOnly -and [string]::IsNullOrWhiteSpace($ApiKey)) {
     Write-Error "ApiKey is required when pushing to NuGet. Use -PackOnly to only create packages."
+    exit 1
+}
+
+if ($PackOnly -and $SkipPack) {
+    Write-Error "Cannot combine -PackOnly and -SkipPack."
     exit 1
 }
 
@@ -212,8 +217,16 @@ function Wait-ForIndexing {
 # --- Step 1: Build and test ---
 
 if (-not $SkipBuild) {
+    Write-Step "Restoring solution (with baseline validation)"
+    dotnet restore (Join-Path $SolutionRoot "RecurPixel.Notify.sln") -p:EnableBaselineValidation=true --nologo -v quiet
+    if ($LASTEXITCODE -ne 0) {
+        Write-Failure "Restore failed. Fix errors before publishing."
+        exit 1
+    }
+    Write-Success "Restore succeeded"
+
     Write-Step "Building solution (Release)"
-    dotnet build (Join-Path $SolutionRoot "RecurPixel.Notify.sln") -c $Configuration --nologo -v quiet
+    dotnet build (Join-Path $SolutionRoot "RecurPixel.Notify.sln") -c $Configuration --no-restore --nologo -v quiet
     if ($LASTEXITCODE -ne 0) {
         Write-Failure "Build failed. Fix errors before publishing."
         exit 1
@@ -255,10 +268,10 @@ if (-not $SkipPack) {
             continue
         }
 
-        dotnet pack $csproj -c $Configuration --no-build --output $OutputDir --nologo -v quiet 2>&1 | Out-Null
+        dotnet pack $csproj -c $Configuration --no-build -p:EnableBaselineValidation=true --output $OutputDir --nologo -v quiet 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
             # Retry with build (in case --no-build fails for multi-target)
-            dotnet pack $csproj -c $Configuration --output $OutputDir --nologo -v quiet
+            dotnet pack $csproj -c $Configuration -p:EnableBaselineValidation=true --output $OutputDir --nologo -v quiet
             if ($LASTEXITCODE -ne 0) {
                 Write-Failure "$pkg"
                 $packFailed += $pkg
@@ -290,6 +303,11 @@ if ($PackOnly) {
 }
 
 # --- Step 3: Push in dependency order ---
+
+if ($SkipPack -and -not (Test-Path $OutputDir)) {
+    Write-Error "Output directory '$OutputDir' does not exist. Run without -SkipPack first."
+    exit 1
+}
 
 function Push-Tier {
     param(

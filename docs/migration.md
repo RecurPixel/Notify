@@ -8,6 +8,19 @@ nav_order: 9
 
 ---
 
+## v0.4.0 → v0.5.0
+
+**No breaking changes.** All v0.4.0 code compiles and runs without modification (`AssemblyVersion` remains `0.3.0.0`).
+
+### What's new (opt-in)
+
+- **Email CC, BCC, Reply-To & Attachments**: `EmailAttachment` (`FromBytes`, bounded `FromStreamAsync`), `EmailMetadataKeys`, `EmailOptions.MaxTotalAttachmentBytes` (10 MB default), and fluent `.WithCc()` / `.WithBcc()` / `.WithReplyTo()` / `.WithAttachment()` / `.WithInlineAttachment()` / `.WithMaxAttachmentBytes()` extensions wired across all 7 email adapters (`Smtp`, `SendGrid`, `Mailgun`, `Postmark`, `Resend`, `AwsSes`, `AzureCommEmail`). `email.bcc` and `email.attachments` are stripped from `NotifyResult.Metadata`, `InAppNotification.Metadata`, and Dashboard logs.
+- **Resend Native Batch**: `POST /emails/batch` (chunks of 100), automatically falling back to individual `POST /emails` when any payload in the batch includes attachments.
+- **Adapter, Orchestrator & Dashboard Hardening**: hardened all 29 legacy adapters (`HttpDeliveryHelper`, `FailureKind`, secret redaction, disposal, bulk distinct-body non-leakage), fixed 6 critical bugs (`Fcm`, `VonageWhatsApp`, `AwsSns`, `TwilioSms`, `TwilioWhatsApp`, `Facebook`), added `IDynamicNotificationChannel` + split SSRF clients to `Mattermost`/`RocketChat`, defaulted Meta Graph API `ApiVersion` to `"v25.0"`, parallelized `NotifyService.TriggerCoreAsync` with `Task.WhenAll`, enforced fallback `WithCondition`, and fixed `DashboardDeliveryObserver` concurrency/warning logs and empty-prefix Dashboard routing.
+- **Registration Aliases**: added `AddApnsChannel`, `AddFcmChannel`, `AddTwilioWhatsAppChannel`, and `AddMetaCloudWhatsAppChannel`.
+
+---
+
 ## v0.3.0 → v0.4.0
 
 **No breaking changes.** All v0.3.0 code compiles and runs without modification (`AssemblyVersion` remains `0.3.0.0`).

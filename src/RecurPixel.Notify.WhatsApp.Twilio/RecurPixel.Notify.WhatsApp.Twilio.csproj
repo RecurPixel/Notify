@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>WhatsApp messaging adapter for RecurPixel.Notify via Twilio. Send WhatsApp messages, media, and templated notifications with Twilio's infrastructure.</Description>
+    <Description>WhatsApp messaging adapter for RecurPixel.Notify via Twilio. Send text notifications using an isolated TwilioRestClient backed by IHttpClientFactory.</Description>
   </PropertyGroup>
 
   <ItemGroup>

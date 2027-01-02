@@ -6,7 +6,7 @@
     <IsPackable>true</IsPackable>
     <EnablePackageValidation>false</EnablePackageValidation>
     <NoWarn>$(NoWarn);NU5128</NoWarn>
-    <Description>Full SDK meta-package for RecurPixel.Notify. Includes Core, Orchestrator, and all available notification adapters across Email, SMS, Push, WhatsApp, Chat, and Social channels.</Description>
+    <Description>Full SDK meta-package for RecurPixel.Notify. Includes Core, Orchestrator, Dashboard, and all adapters across Email, SMS, Push, WhatsApp, Chat, Social, Webhook, PagerDuty, ntfy, Pushover, and In-App channels. (OpenTelemetry is installed separately.)</Description>
   </PropertyGroup>
 
   <!-- RecurPixel.Notify meta-package (Core + Orchestrator) -->

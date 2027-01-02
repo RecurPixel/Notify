@@ -580,7 +580,7 @@ builder.Services.AddInAppChannel(opts =>
 
 ## Dynamic Channel Overrides
 
-Multi-tenant apps often resolve webhook URLs or tokens per tenant at runtime rather than at startup. Channels implementing `IDynamicNotificationChannel` (`Slack`, `Discord`, `Telegram`, `Teams`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Pushover`) accept a per-call `NotificationChannelOverride` through `NotifyContext.ChannelOverrides` (case-insensitive channel key lookup).
+Multi-tenant apps often resolve webhook URLs or tokens per tenant at runtime rather than at startup. Channels implementing `IDynamicNotificationChannel` (`Slack`, `Discord`, `Telegram`, `Teams`, `Mattermost`, `RocketChat`, `Webhook`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Pushover`) accept a per-call `NotificationChannelOverride` through `NotifyContext.ChannelOverrides` (case-insensitive channel key lookup).
 
 Register dynamic-only adapters with the parameterless overload (e.g. `builder.Services.AddWebhookChannel()`, `AddSlackChannel()`) or set `AllowDynamicOverrides = true` in `NotifyOptions`:
 
@@ -609,7 +609,7 @@ var result = await notify.TriggerAsync("alert.fired", new NotifyContext
 ```
 
 - **Fail-closed:** Passing an override for a channel that does not implement `IDynamicNotificationChannel` fails immediately with `FailureKind.InvalidPayload` (never silently falling back to static credentials).
-- **SSRF protection:** Dynamic overrides on URL-based adapters (`Slack`, `Discord`, `Teams`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Webhook`) use a dedicated SSRF-guarded `HttpClient` (`AllowAutoRedirect = false`, `UseProxy = false`, DNS validation blocking private/loopback/link-local/cloud metadata ranges) while static configured clients remain proxy-compatible.
+- **SSRF protection:** Dynamic overrides on URL-based adapters (`Slack`, `Discord`, `Teams`, `Mattermost`, `RocketChat`, `GoogleChat`, `PagerDuty`, `Ntfy`, `Webhook`) use a dedicated SSRF-guarded `HttpClient` (`AllowAutoRedirect = false`, `UseProxy = false`, DNS validation blocking private/loopback/link-local/cloud metadata ranges) while static configured clients remain proxy-compatible.
 - **No credential exfiltration:** Static credentials (`Webhook` signing secrets, `PagerDuty` routing keys, `Ntfy` tokens/passwords) are never sent to custom dynamic origins unless explicitly provided on the override.
 
 ---

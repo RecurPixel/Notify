@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Mailgun email notification provider for RecurPixel.Notify.</Description>
+    <Description>Mailgun email adapter for RecurPixel.Notify. Supports US/EU regions, CC, BCC, Reply-To, regular and inline cid: attachments, and native batch sending.</Description>
   </PropertyGroup>
 
   <ItemGroup>

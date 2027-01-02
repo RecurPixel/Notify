@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Orchestrator service for RecurPixel.Notify. Provides event-based notification triggering, retry policies, fallback channels, conditional routing, and delivery hooks.</Description>
+    <Description>Orchestrator for RecurPixel.Notify providing event-based triggering, parallel Task.WhenAll dispatch, structured FailureKind retry/fallback, dynamic channel overrides, delivery hooks, and native OpenTelemetry instrumentation.</Description>
   </PropertyGroup>
 
   <ItemGroup>

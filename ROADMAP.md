@@ -98,7 +98,7 @@ builder.Services.AddNotifyDashboard(options =>
 builder.Services.AddNotifyDashboardEfCore(db =>
     db.UseSqlite(connectionString));
 
-// Option B — plug into your existing DbContext (v0.3.1+)
+// Option B — plug into your existing DbContext (v0.3.0+)
 // Your DbContext must call builder.AddNotifyDashboard() in OnModelCreating.
 builder.Services.AddDbContext<AppDbContext>(db => db.UseSqlite(connectionString));
 builder.Services.AddNotifyDashboardEfCore<AppDbContext>();
@@ -117,6 +117,7 @@ public interface INotificationLogStore
     Task AddAsync(NotificationLog log, CancellationToken ct = default);
     Task<IReadOnlyList<NotificationLog>> QueryAsync(NotificationLogQuery query, CancellationToken ct = default);
     Task<IReadOnlyList<NotificationLog>> GetBatchAsync(string bulkBatchId, CancellationToken ct = default);
+    Task<NotificationLogStats> GetTodayStatsAsync(CancellationToken ct = default);
 }
 
 // Register your implementation

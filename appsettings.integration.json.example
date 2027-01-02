@@ -82,8 +82,8 @@
         "FromNumber":    ""
       },
       "MessageBird": {
-        "AccessKey":  "",
-        "FromNumber": ""
+        "ApiKey":     "",
+        "Originator": ""
       },
       "AwsSns": {
         "AccessKey": "",
@@ -109,8 +109,8 @@
         "PrivateKey": ""
       },
       "OneSignal": {
-        "AppId":      "",
-        "RestApiKey": ""
+        "AppId":  "",
+        "ApiKey": ""
       },
       "Expo": {
         "AccessToken": ""
