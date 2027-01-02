@@ -18,6 +18,8 @@ public class SmtpOptions
     public bool UseSsl { get; set; } = true;
     public string FromEmail { get; set; } = string.Empty;
     public string FromName { get; set; } = string.Empty;
+    /// <summary>SMTP send timeout in seconds. Default: 30.</summary>
+    public int TimeoutSeconds { get; set; } = 30;
 }
 
 /// <summary>Mailgun provider credentials.</summary>
@@ -27,6 +29,10 @@ public class MailgunOptions
     public string Domain { get; set; } = string.Empty;
     public string FromEmail { get; set; } = string.Empty;
     public string FromName { get; set; } = string.Empty;
+    /// <summary>Mailgun region: "us" (default, api.mailgun.net) or "eu" (api.eu.mailgun.net).</summary>
+    public string Region { get; set; } = "us";
+    /// <summary>Optional explicit Mailgun API base URL. Overrides <see cref="Region"/> when set.</summary>
+    public string? BaseUrl { get; set; }
 }
 
 /// <summary>Resend provider credentials.</summary>

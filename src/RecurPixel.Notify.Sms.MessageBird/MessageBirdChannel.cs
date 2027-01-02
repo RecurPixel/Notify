@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -23,9 +24,7 @@ public sealed class MessageBirdChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="MessageBirdChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="MessageBirdChannel"/>.</summary>
     public MessageBirdChannel(
         IOptions<MessageBirdOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -41,9 +40,7 @@ public sealed class MessageBirdChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "MessageBird: sending SMS to {To}",
-            payload.To);
+        _logger.LogDebug("MessageBird: sending SMS to {To}", payload.To);
 
         try
         {
@@ -56,70 +53,66 @@ public sealed class MessageBirdChannel : NotificationChannelBase
 
             var http = _httpClientFactory.CreateClient("sms:messagebird");
             using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("AccessKey", _options.ApiKey);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            request.Headers.Authorization = new AuthenticationHeaderValue("AccessKey", _options.ApiKey);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.CamelCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "MessageBird: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ApiKey);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<MessageBirdSendResponse>(raw, JsonOptions);
-            var messageId = result?.Id;
-
-            _logger.LogDebug(
-                "MessageBird: SMS sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<MessageBirdSendResponse>(raw, NotifyJsonOptions.CamelCase);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "messagebird",
-                ProviderId = messageId,
+                ProviderId = result?.Id,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "MessageBird: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "messagebird",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class MessageBirdSendRequest
 {

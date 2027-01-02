@@ -1,8 +1,11 @@
+using System.Linq;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -14,6 +17,9 @@ internal sealed class MetaCloudSendResult
     public bool IsSuccess { get; init; }
     public string? MessageId { get; init; }
     public string? Error { get; init; }
+    public FailureKind FailureKind { get; init; }
+    public int? StatusCode { get; init; }
+    public TimeSpan? RetryAfter { get; init; }
 }
 
 /// <summary>
@@ -29,16 +35,16 @@ internal interface IMetaCloudClient
 
 /// <summary>
 /// Real <see cref="IMetaCloudClient"/> — calls the Meta WhatsApp Cloud API.
-/// POST https://graph.facebook.com/v17.0/{phoneNumberId}/messages
+/// POST https://graph.facebook.com/{apiVersion}/{phoneNumberId}/messages
 /// </summary>
 internal sealed class MetaCloudHttpClient : IMetaCloudClient
 {
-    private readonly HttpClient _http;
+    private readonly IHttpClientFactory _httpClientFactory;
     private readonly MetaCloudOptions _options;
 
-    public MetaCloudHttpClient(HttpClient http, MetaCloudOptions options)
+    public MetaCloudHttpClient(IHttpClientFactory httpClientFactory, MetaCloudOptions options)
     {
-        _http = http;
+        _httpClientFactory = httpClientFactory;
         _options = options;
     }
 
@@ -47,9 +53,38 @@ internal sealed class MetaCloudHttpClient : IMetaCloudClient
         string body,
         CancellationToken ct)
     {
-        var url = $"https://graph.facebook.com/v17.0/{_options.PhoneNumberId}/messages";
+        var phoneNumberId = _options.PhoneNumberId?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(phoneNumberId) ||
+            phoneNumberId.Contains('/') ||
+            phoneNumberId.Contains('?') ||
+            phoneNumberId.Contains('#') ||
+            phoneNumberId.Contains(".."))
+        {
+            return new MetaCloudSendResult
+            {
+                IsSuccess = false,
+                Error = "MetaCloudOptions.PhoneNumberId is invalid.",
+                FailureKind = FailureKind.InvalidPayload
+            };
+        }
 
-        var request = new HttpRequestMessage(HttpMethod.Post, url);
+        var apiVersion = string.IsNullOrWhiteSpace(_options.ApiVersion)
+            ? "v25.0"
+            : _options.ApiVersion.Trim().Trim('/');
+        if (apiVersion.Contains('/') || apiVersion.Contains('?') || apiVersion.Contains('#') || apiVersion.Contains(".."))
+        {
+            return new MetaCloudSendResult
+            {
+                IsSuccess = false,
+                Error = "MetaCloudOptions.ApiVersion is invalid.",
+                FailureKind = FailureKind.InvalidPayload
+            };
+        }
+
+        var url = $"https://graph.facebook.com/{Uri.EscapeDataString(apiVersion)}/{Uri.EscapeDataString(phoneNumberId)}/messages";
+
+        var http = _httpClientFactory.CreateClient("whatsapp:metacloud");
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Headers.Add("Authorization", $"Bearer {_options.AccessToken}");
 
         request.Content = JsonContent.Create(new
@@ -60,20 +95,41 @@ internal sealed class MetaCloudHttpClient : IMetaCloudClient
             text = new { body }
         });
 
-        var response = await _http.SendAsync(request, ct);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        var statusCode = (int)response.StatusCode;
+        var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct);
 
         if (response.IsSuccessStatusCode)
         {
-            var json = await response.Content.ReadFromJsonAsync<MetaSuccessResponse>(ct);
-            var messageId = json?.Messages?[0]?.Id;
-            return new MetaCloudSendResult { IsSuccess = true, MessageId = messageId };
+            MetaSuccessResponse? json = null;
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                try
+                {
+                    json = JsonSerializer.Deserialize<MetaSuccessResponse>(raw, NotifyJsonOptions.SnakeCase);
+                }
+                catch (JsonException)
+                {
+                    // Treat malformed 2xx body as success with no message id only if body is non-error JSON.
+                }
+            }
+
+            var messageId = json?.Messages?.FirstOrDefault()?.Id;
+            return new MetaCloudSendResult
+            {
+                IsSuccess = true,
+                MessageId = messageId,
+                StatusCode = statusCode
+            };
         }
 
-        var error = await response.Content.ReadAsStringAsync(ct);
         return new MetaCloudSendResult
         {
             IsSuccess = false,
-            Error = $"Meta Cloud API returned {response.StatusCode}: {error}"
+            Error = HttpDeliveryHelper.RedactSecret($"Meta Cloud API returned HTTP {statusCode}: {raw}", _options.AccessToken),
+            FailureKind = HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+            StatusCode = statusCode,
+            RetryAfter = HttpDeliveryHelper.ExtractRetryAfter(response)
         };
     }
 
@@ -113,9 +169,7 @@ public sealed class MetaCloudWhatsAppChannel : NotificationChannelBase
         ILogger<MetaCloudWhatsAppChannel> logger)
         : this(
             options,
-            new MetaCloudHttpClient(
-                httpClientFactory.CreateClient("whatsapp:metacloud"),
-                options.Value),
+            new MetaCloudHttpClient(httpClientFactory, options.Value),
             logger)
     { }
 
@@ -135,6 +189,20 @@ public sealed class MetaCloudWhatsAppChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(payload.Body))
+        {
+            return new NotifyResult
+            {
+                Success = false,
+                Channel = ChannelName,
+                Provider = "metacloud",
+                Recipient = payload.To,
+                Error = "Message body cannot be empty.",
+                FailureKind = FailureKind.InvalidPayload,
+                SentAt = DateTime.UtcNow
+            };
+        }
+
         _logger.LogDebug(
             "Meta Cloud WhatsApp: attempting send to {Recipient}", payload.To);
 
@@ -155,13 +223,15 @@ public sealed class MetaCloudWhatsAppChannel : NotificationChannelBase
                     Provider = "metacloud",
                     ProviderId = result.MessageId,
                     Recipient = payload.To,
+                    StatusCode = result.StatusCode,
                     SentAt = DateTime.UtcNow
                 };
             }
 
+            var error = HttpDeliveryHelper.RedactSecret(result.Error ?? "Meta Cloud API error.", _options.AccessToken);
             _logger.LogDebug(
                 "Meta Cloud WhatsApp: send failed for {Recipient} error={Error}",
-                payload.To, result.Error);
+                payload.To, error);
 
             return new NotifyResult
             {
@@ -169,12 +239,20 @@ public sealed class MetaCloudWhatsAppChannel : NotificationChannelBase
                 Channel = ChannelName,
                 Provider = "metacloud",
                 Recipient = payload.To,
-                Error = result.Error,
+                Error = error,
+                FailureKind = result.FailureKind == default ? FailureKind.Unknown : result.FailureKind,
+                StatusCode = result.StatusCode,
+                RetryAfter = result.RetryAfter,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
+            var error = HttpDeliveryHelper.RedactSecret(ex.Message, _options.AccessToken);
             _logger.LogDebug(ex,
                 "Meta Cloud WhatsApp: send threw for {Recipient}", payload.To);
 
@@ -184,7 +262,8 @@ public sealed class MetaCloudWhatsAppChannel : NotificationChannelBase
                 Channel = ChannelName,
                 Provider = "metacloud",
                 Recipient = payload.To,
-                Error = ex.Message,
+                Error = error,
+                FailureKind = HttpDeliveryHelper.ClassifyException(ex, ct),
                 SentAt = DateTime.UtcNow
             };
         }

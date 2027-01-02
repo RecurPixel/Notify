@@ -17,16 +17,23 @@ internal sealed class AwsSnsRegistrar : IAdapterRegistrar
     public void Register(IServiceCollection services, NotifyOptions options)
     {
         var opts = options.Sms!.AwsSns!;
-        services.AddSingleton(Options.Create(opts));
-
-        services.AddSingleton<IAmazonSimpleNotificationService>(_ =>
+        services.Configure<AwsSnsOptions>(o =>
         {
-            var credentials = new BasicAWSCredentials(opts.AccessKey, opts.SecretKey);
-            var region = Amazon.RegionEndpoint.GetBySystemName(opts.Region);
+            o.AccessKey = opts.AccessKey;
+            o.SecretKey = opts.SecretKey;
+            o.Region    = opts.Region;
+            o.SmsType   = opts.SmsType;
+            o.SenderId  = opts.SenderId;
+        });
+
+        services.TryAddSingleton<IAmazonSimpleNotificationService>(sp =>
+        {
+            var o = sp.GetRequiredService<IOptions<AwsSnsOptions>>().Value;
+            var credentials = new BasicAWSCredentials(o.AccessKey, o.SecretKey);
+            var region = Amazon.RegionEndpoint.GetBySystemName(o.Region);
             return new AmazonSimpleNotificationServiceClient(credentials, region);
         });
 
-        services.AddSingleton<AwsSnsChannel>();
         services.TryAddKeyedSingleton<INotificationChannel, AwsSnsChannel>("sms:awssns");
     }
 }

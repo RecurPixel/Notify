@@ -4,16 +4,20 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for Mattermost incoming webhooks.
-/// Sends messages via POST to the configured Mattermost webhook URL.
+/// Sends messages via POST to the configured or dynamically supplied Mattermost webhook URL.
 /// Bulk is handled by the base class loop — Mattermost webhooks are per-message.
 /// </summary>
-public sealed class MattermostChannel : NotificationChannelBase
+public sealed class MattermostChannel : NotificationChannelBase, IDynamicNotificationChannel
 {
+    internal const string StaticClientName = "mattermost:default";
+    internal const string DynamicClientName = "mattermost:dynamic";
+
     private readonly MattermostOptions _options;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<MattermostChannel> _logger;
@@ -35,19 +39,84 @@ public sealed class MattermostChannel : NotificationChannelBase
     }
 
     /// <inheritdoc />
-    public override async Task<NotifyResult> SendAsync(
+    public override Task<NotifyResult> SendAsync(
         NotificationPayload payload,
         CancellationToken ct = default)
+        => SendCoreAsync(payload, channelOverride: null, ct);
+
+    /// <inheritdoc />
+    public Task<NotifyResult> SendAsync(
+        NotificationPayload payload,
+        NotificationChannelOverride channelOverride,
+        CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Mattermost: sending message to webhook");
+        if (channelOverride is null)
+            return Task.FromResult(Fail(payload.To, "NotificationChannelOverride cannot be null.", FailureKind.InvalidPayload));
+
+        return SendCoreAsync(payload, channelOverride, ct);
+    }
+
+    private async Task<NotifyResult> SendCoreAsync(
+        NotificationPayload payload,
+        NotificationChannelOverride? channelOverride,
+        CancellationToken ct)
+    {
+        var hasDynamicDestination = !string.IsNullOrWhiteSpace(channelOverride?.Destination);
+
+        if (channelOverride is not null && !string.IsNullOrEmpty(channelOverride.Credential))
+        {
+            return Fail(
+                payload.To,
+                "Mattermost dynamic overrides support incoming webhook URLs via Destination; Credential overrides are not supported.",
+                FailureKind.InvalidPayload);
+        }
+
+        var webhookUrl = hasDynamicDestination
+            ? channelOverride!.Destination!
+            : _options.WebhookUrl;
+
+        if (string.IsNullOrWhiteSpace(webhookUrl))
+        {
+            return Fail(
+                payload.To,
+                "No Mattermost webhook URL provided. Configure MattermostOptions.WebhookUrl or supply NotificationChannelOverride.Destination.",
+                FailureKind.Terminal);
+        }
+
+        Uri targetUri;
+        if (hasDynamicDestination || _options.EnableStaticSsrfGuard)
+        {
+            if (!SsrfGuard.TryValidateUrl(
+                    webhookUrl,
+                    _options.AllowPrivateNetworks,
+                    _options.AllowHttp,
+                    _options.AllowCloudMetadata,
+                    out var validatedUri,
+                    out var validationError))
+            {
+                var kind = validationError is not null && validationError.Contains("SSRF", StringComparison.OrdinalIgnoreCase)
+                    ? FailureKind.Terminal
+                    : FailureKind.InvalidPayload;
+                return Fail(payload.To, HttpDeliveryHelper.RedactSecret(validationError ?? "Invalid Mattermost webhook URL.", webhookUrl), kind);
+            }
+            targetUri = validatedUri!;
+        }
+        else if (!Uri.TryCreate(webhookUrl, UriKind.Absolute, out targetUri!))
+        {
+            return Fail(payload.To, "Mattermost webhook URL is not a valid absolute URI.", FailureKind.InvalidPayload);
+        }
+
+        var text = string.IsNullOrWhiteSpace(payload.Subject)
+            ? payload.Body ?? string.Empty
+            : $"**{payload.Subject}**\n\n{payload.Body}";
+
+        if (string.IsNullOrWhiteSpace(text))
+            return Fail(payload.To, "Message text cannot be empty.", FailureKind.InvalidPayload);
+
+        _logger.LogDebug("Mattermost: sending message to webhook (dynamic={Dynamic})", hasDynamicDestination);
 
         try
         {
-            var text = string.IsNullOrWhiteSpace(payload.Subject)
-                ? payload.Body ?? string.Empty
-                : $"**{payload.Subject}**\n\n{payload.Body}";
-
             var body = new MattermostWebhookRequest
             {
                 Text = text,
@@ -55,19 +124,30 @@ public sealed class MattermostChannel : NotificationChannelBase
                 Channel = _options.Channel
             };
 
-            var http = _httpClientFactory.CreateClient("mattermost:default");
-            var response = await http.PostAsJsonAsync(
-                _options.WebhookUrl, body, JsonOptions, ct);
+            var clientName = hasDynamicDestination ? DynamicClientName : StaticClientName;
+            var http = _httpClientFactory.CreateClient(clientName);
+            using var request = new HttpRequestMessage(HttpMethod.Post, targetUri)
+            {
+                Content = JsonContent.Create(body, options: JsonOptions)
+            };
 
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            var statusCode = (int)response.StatusCode;
 
             if (!response.IsSuccessStatusCode)
             {
+                var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct);
+                var redactedRaw = HttpDeliveryHelper.RedactSecret(raw, webhookUrl);
                 _logger.LogDebug(
                     "Mattermost: send failed. Status {Status}. Body {Body}",
-                    (int)response.StatusCode, raw);
+                    statusCode, redactedRaw);
 
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                return Fail(
+                    payload.To,
+                    $"HTTP {statusCode}: {redactedRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    statusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
             _logger.LogDebug("Mattermost: message sent successfully");
@@ -78,25 +158,41 @@ public sealed class MattermostChannel : NotificationChannelBase
                 Channel = ChannelName,
                 Provider = "mattermost",
                 Recipient = payload.To,
+                StatusCode = statusCode,
                 SentAt = DateTime.UtcNow
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Mattermost: exception sending message");
-            return Fail(payload.To, ex.Message);
+            return Fail(
+                payload.To,
+                HttpDeliveryHelper.RedactSecret(ex.Message, webhookUrl),
+                HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind = FailureKind.Unknown,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "mattermost",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
 

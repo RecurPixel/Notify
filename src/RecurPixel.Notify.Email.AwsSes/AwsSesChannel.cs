@@ -1,14 +1,16 @@
+using Amazon.Runtime;
 using Amazon.SimpleEmailV2;
 using Amazon.SimpleEmailV2.Model;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for AWS Simple Email Service v2.
-/// Supports native bulk sending via SES v2 bulk email API.
+/// Bulk sending is handled by <see cref="NotificationChannelBase.SendBulkAsync"/>.
 /// </summary>
 public sealed class AwsSesChannel : NotificationChannelBase
 {
@@ -19,9 +21,7 @@ public sealed class AwsSesChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "email";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="AwsSesChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="AwsSesChannel"/>.</summary>
     public AwsSesChannel(
         IOptions<AwsSesOptions> options,
         IAmazonSimpleEmailServiceV2 ses,
@@ -37,16 +37,14 @@ public sealed class AwsSesChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "AwsSes: sending email to {To}",
-            payload.To);
+        _logger.LogDebug("AwsSes: sending email to {To}", payload.To);
 
         try
         {
-            var isHtml = IsHtml(payload.Body);
+            var isHtml = EmailContentHelper.IsHtml(payload);
             var request = new SendEmailRequest
             {
-                FromEmailAddress = $"{_options.FromName} <{_options.FromEmail}>",
+                FromEmailAddress = EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName),
                 Destination = new Destination
                 {
                     ToAddresses = new List<string> { payload.To }
@@ -58,115 +56,50 @@ public sealed class AwsSesChannel : NotificationChannelBase
                         Subject = new Content { Data = payload.Subject ?? string.Empty },
                         Body = new Body
                         {
-                            Html = isHtml
-                                ? new Content { Data = payload.Body ?? string.Empty }
-                                : null,
-                            Text = isHtml
-                                ? null
-                                : new Content { Data = payload.Body ?? string.Empty }
+                            Html = isHtml ? new Content { Data = payload.Body ?? string.Empty } : null,
+                            Text = isHtml ? null : new Content { Data = payload.Body ?? string.Empty }
                         }
                     }
                 }
             };
 
-            var response = await _ses.SendEmailAsync(request, ct);
-            var messageId = response.MessageId;
-
-            _logger.LogDebug(
-                "AwsSes: email sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            var response = await _ses.SendEmailAsync(request, ct).ConfigureAwait(false);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "awsses",
-                ProviderId = messageId,
+                ProviderId = response.MessageId,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (AmazonServiceException ex)
+        {
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.AccessKey, _options.SecretKey);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyStatusCode(ex.StatusCode), (int)ex.StatusCode);
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "AwsSes: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.AccessKey, _options.SecretKey);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Uses SES v2 SendBulkEmail API with a shared template approach.
-    /// Payloads are chunked into batches of 50 — the SES bulk API limit per call.
-    /// </remarks>
-    public override async Task<BulkNotifyResult> SendBulkAsync(
-        IReadOnlyList<NotificationPayload> payloads,
-        CancellationToken ct = default)
-    {
-        _logger.LogDebug(
-            "AwsSes: bulk send to {Count} recipients",
-            payloads.Count);
-
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(50);
-
-        foreach (var chunk in chunks)
-        {
-            var chunkList = chunk.ToList();
-
-            try
-            {
-                // SES bulk email requires a template — fall back to looping
-                // single sends for payloads with distinct subjects/bodies,
-                // which is the common case for transactional email.
-                var semaphore = new SemaphoreSlim(BulkConcurrencyLimit);
-                var tasks = chunkList.Select(async payload =>
-                {
-                    await semaphore.WaitAsync(ct);
-                    try
-                    {
-                        var result = await SendAsync(payload, ct);
-                        result.Recipient = payload.To;
-                        return result;
-                    }
-                    finally
-                    {
-                        semaphore.Release();
-                    }
-                });
-
-                var results = await Task.WhenAll(tasks);
-                allResults.AddRange(results);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "AwsSes: exception in bulk chunk");
-                allResults.AddRange(chunkList.Select(p => Fail(p.To, ex.Message)));
-            }
-        }
-
-        return new BulkNotifyResult
-        {
-            Results = allResults,
-            Channel = ChannelName,
-            UsedNativeBatch = false
-        };
-    }
-
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private static bool IsHtml(string? body) =>
-        body is not null && body.TrimStart().StartsWith("<");
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(string to, string error, FailureKind kind, int? statusCode = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "awsses",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
         SentAt = DateTime.UtcNow
     };
 }

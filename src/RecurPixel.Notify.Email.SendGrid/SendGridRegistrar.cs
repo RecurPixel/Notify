@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -20,6 +21,9 @@ internal sealed class SendGridRegistrar : IAdapterRegistrar
             o.FromEmail = opts.FromEmail;
             o.FromName  = opts.FromName;
         });
+        services.AddHttpClient("email:sendgrid", http =>
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
         services.TryAddKeyedSingleton<INotificationChannel, SendGridChannel>("email:sendgrid");
     }
 }

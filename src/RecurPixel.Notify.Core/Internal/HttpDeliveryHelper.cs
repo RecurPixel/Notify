@@ -62,6 +62,13 @@ internal static class HttpDeliveryHelper
             if (totalRead == 0)
                 return string.Empty;
 
+            // If we hit maxBytes exactly, back off any trailing incomplete UTF-8 continuation bytes.
+            if (totalRead == maxBytes)
+            {
+                var safeLen = TrimTrailingIncompleteUtf8(buffer, totalRead);
+                return Encoding.UTF8.GetString(buffer, 0, safeLen);
+            }
+
             return Encoding.UTF8.GetString(buffer, 0, totalRead);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -74,13 +81,8 @@ internal static class HttpDeliveryHelper
         }
     }
 
-    /// <summary>
-    /// Classifies a non-success HTTP status code into a structured <see cref="FailureKind"/>.
-    /// </summary>
-    internal static FailureKind ClassifyStatusCode(HttpStatusCode statusCode)
-    {
-        var code = (int)statusCode;
-        return code switch
+    internal static FailureKind ClassifyStatusCode(int statusCode) =>
+        statusCode switch
         {
             429 => FailureKind.RateLimited,
             408 => FailureKind.Transient,
@@ -91,7 +93,12 @@ internal static class HttpDeliveryHelper
             >= 400 and <= 499 => FailureKind.Terminal,
             _ => FailureKind.Unknown
         };
-    }
+
+    /// <summary>
+    /// Classifies a non-success HTTP status code into a structured <see cref="FailureKind"/>.
+    /// </summary>
+    internal static FailureKind ClassifyStatusCode(HttpStatusCode statusCode) =>
+        ClassifyStatusCode((int)statusCode);
 
     /// <summary>
     /// Extracts a non-negative retry delay from HTTP <c>Retry-After</c> (delta seconds or HTTP date)
@@ -165,7 +172,58 @@ internal static class HttpDeliveryHelper
         if (string.IsNullOrEmpty(message) || string.IsNullOrEmpty(secret))
             return message;
 
-        return message.Replace(secret, "[REDACTED]");
+        var redacted = message.Replace(secret, "[REDACTED]");
+        var encoded = Uri.EscapeDataString(secret);
+        if (!string.Equals(encoded, secret, StringComparison.Ordinal))
+            redacted = redacted.Replace(encoded, "[REDACTED]");
+
+        return redacted;
+    }
+
+    internal static string RedactSecrets(string message, params string?[] secrets)
+    {
+        var result = message;
+        for (var i = 0; i < secrets.Length; i++)
+            result = RedactSecret(result, secrets[i]);
+        return result;
+    }
+
+    internal static string? RedactConnectionStringKey(string? connectionString)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString))
+            return null;
+
+        foreach (var part in connectionString!.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var idx = part.IndexOf('=');
+            if (idx > 0 && string.Equals(part.Substring(0, idx).Trim(), "accesskey", StringComparison.OrdinalIgnoreCase))
+                return part.Substring(idx + 1).Trim();
+        }
+        return null;
+    }
+
+    private static int TrimTrailingIncompleteUtf8(byte[] buffer, int length)
+    {
+        var i = length - 1;
+        var cont = 0;
+        while (i >= 0 && (buffer[i] & 0xC0) == 0x80 && cont < 3)
+        {
+            i--;
+            cont++;
+        }
+
+        if (i < 0)
+            return length;
+
+        var lead = buffer[i];
+        var expected = (lead & 0x80) == 0 ? 1
+            : (lead & 0xE0) == 0xC0 ? 2
+            : (lead & 0xF0) == 0xE0 ? 3
+            : (lead & 0xF8) == 0xF0 ? 4
+            : 1;
+
+        var actual = length - i;
+        return actual < expected ? i : length;
     }
 
 #if NET8_0_OR_GREATER

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
 using RecurPixel.Notify.Push.Fcm;
@@ -16,7 +18,7 @@ internal sealed class FcmRegistrar : IAdapterRegistrar
     {
         var opts = options.Push!.Fcm!;
 
-        FirebaseMessagingClient.EnsureInitialized(opts.ServiceAccountJson);
+        FirebaseMessagingClient.EnsureInitialized(opts.ServiceAccountJson, opts.ProjectId);
 
         services.Configure<FcmOptions>(o =>
         {
@@ -24,7 +26,12 @@ internal sealed class FcmRegistrar : IAdapterRegistrar
             o.ServiceAccountJson = opts.ServiceAccountJson;
         });
 
-        services.AddSingleton<IFcmMessagingClient, FirebaseMessagingClient>();
-        services.TryAddKeyedSingleton<INotificationChannel, FcmChannel>("push:fcm");
+        services.TryAddSingleton<IFcmMessagingClient>(sp =>
+            new FirebaseMessagingClient(sp.GetRequiredService<IOptions<FcmOptions>>().Value.ProjectId));
+        services.TryAddKeyedSingleton<INotificationChannel>("push:fcm", (sp, _) =>
+            new FcmChannel(
+                sp.GetRequiredService<IOptions<FcmOptions>>(),
+                sp.GetRequiredService<IFcmMessagingClient>(),
+                sp.GetRequiredService<ILogger<FcmChannel>>()));
     }
 }

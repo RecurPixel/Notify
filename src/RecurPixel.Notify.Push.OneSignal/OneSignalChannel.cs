@@ -5,12 +5,13 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for OneSignal push notification delivery.
-/// Supports native bulk sending via the OneSignal notifications API.
+/// Supports native bulk sending when subject/body are uniform.
 /// </summary>
 public sealed class OneSignalChannel : NotificationChannelBase
 {
@@ -23,9 +24,7 @@ public sealed class OneSignalChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "push";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="OneSignalChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="OneSignalChannel"/>.</summary>
     public OneSignalChannel(
         IOptions<OneSignalOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -41,9 +40,7 @@ public sealed class OneSignalChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "OneSignal: sending push to device {DeviceToken}",
-            payload.To);
+        _logger.LogDebug("OneSignal: sending push to device {DeviceToken}", payload.To);
 
         try
         {
@@ -57,118 +54,142 @@ public sealed class OneSignalChannel : NotificationChannelBase
 
             var http = _httpClientFactory.CreateClient("push:onesignal");
             using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Basic", _options.ApiKey);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", _options.ApiKey);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "OneSignal: send failed for device {DeviceToken}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ApiKey);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<OneSignalSendResponse>(raw, JsonOptions);
-            var notificationId = result?.Id;
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<OneSignalSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
-            _logger.LogDebug(
-                "OneSignal: push sent to device {DeviceToken}. NotificationId {NotificationId}",
-                payload.To, notificationId);
+            if (HasApplicationError(result))
+            {
+                var safeErr = HttpDeliveryHelper.RedactSecret(FormatOneSignalError(result, raw), _options.ApiKey);
+                return Fail(payload.To, safeErr, FailureKind.InvalidPayload, (int)response.StatusCode);
+            }
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "onesignal",
-                ProviderId = notificationId,
+                ProviderId = result?.Id,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "OneSignal: exception sending to device {DeviceToken}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Uses OneSignal's include_player_ids field to send to multiple devices
-    /// in a single API call. Chunks into batches of 2000 — the OneSignal limit.
-    /// </remarks>
     public override async Task<BulkNotifyResult> SendBulkAsync(
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "OneSignal: bulk send to {Count} devices",
-            payloads.Count);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
+        if (payloads.Count == 0)
+            return new BulkNotifyResult { Results = Array.Empty<NotifyResult>(), Channel = ChannelName, UsedNativeBatch = false };
 
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(2000);
+        var first = payloads[0];
+        var uniform = payloads.All(p =>
+            string.Equals(p.Subject, first.Subject, StringComparison.Ordinal) &&
+            string.Equals(p.Body, first.Body, StringComparison.Ordinal));
+        if (!uniform)
+            return await base.SendBulkAsync(payloads, ct).ConfigureAwait(false);
 
-        foreach (var chunk in chunks)
+        var allResults = new List<NotifyResult>(payloads.Count);
+        foreach (var chunk in payloads.Chunk(2000))
         {
-            var chunkList = chunk.ToList();
+            ct.ThrowIfCancellationRequested();
 
             try
             {
-                var first = chunkList[0];
-
                 var body = new OneSignalSendRequest
                 {
                     AppId = _options.AppId,
-                    IncludePlayerIds = chunkList.Select(p => p.To).ToArray(),
+                    IncludePlayerIds = chunk.Select(p => p.To).Distinct(StringComparer.Ordinal).ToArray(),
                     Headings = new OneSignalContent { En = first.Subject ?? string.Empty },
                     Contents = new OneSignalContent { En = first.Body ?? string.Empty }
                 };
 
                 var http = _httpClientFactory.CreateClient("push:onesignal");
                 using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
-                request.Headers.Authorization =
-                    new AuthenticationHeaderValue("Basic", _options.ApiKey);
-                request.Content = JsonContent.Create(body, options: JsonOptions);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", _options.ApiKey);
+                request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-                var response = await http.SendAsync(request, ct);
-                var raw = await response.Content.ReadAsStringAsync(ct);
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug(
-                        "OneSignal: bulk chunk failed. Status {Status}. Body {Body}",
-                        (int)response.StatusCode, raw);
+                    var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ApiKey);
+                    var kind = HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode);
+                    var retryAfter = HttpDeliveryHelper.ExtractRetryAfter(response);
+                    var error = $"HTTP {(int)response.StatusCode}: {safeRaw}";
 
-                    allResults.AddRange(chunkList.Select(p =>
-                        Fail(p.To, $"HTTP {(int)response.StatusCode}: {raw}")));
+                    foreach (var p in chunk)
+                        allResults.Add(Fail(p.To, error, kind, (int)response.StatusCode, retryAfter));
                     continue;
                 }
 
-                var result = JsonSerializer.Deserialize<OneSignalSendResponse>(raw, JsonOptions);
-                var notificationId = result?.Id;
+                var result = string.IsNullOrWhiteSpace(raw)
+                    ? null
+                    : JsonSerializer.Deserialize<OneSignalSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
-                allResults.AddRange(chunkList.Select(p => new NotifyResult
+                if (HasApplicationError(result))
                 {
-                    Success = true,
-                    Channel = ChannelName,
-                    Provider = "onesignal",
-                    ProviderId = notificationId,
-                    Recipient = p.To,
-                    SentAt = DateTime.UtcNow
-                }));
+                    var safeErr = HttpDeliveryHelper.RedactSecret(FormatOneSignalError(result, raw), _options.ApiKey);
+                    foreach (var p in chunk)
+                        allResults.Add(Fail(p.To, safeErr, FailureKind.InvalidPayload, (int)response.StatusCode));
+                    continue;
+                }
+
+                var notificationId = result?.Id;
+                foreach (var p in chunk)
+                {
+                    allResults.Add(new NotifyResult
+                    {
+                        Success = true,
+                        Channel = ChannelName,
+                        Provider = "onesignal",
+                        ProviderId = notificationId,
+                        StatusCode = (int)response.StatusCode,
+                        Recipient = p.To,
+                        SentAt = DateTime.UtcNow
+                    });
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "OneSignal: exception in bulk chunk");
-                allResults.AddRange(chunkList.Select(p => Fail(p.To, ex.Message)));
+                var safeError = HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey);
+                var kind = HttpDeliveryHelper.ClassifyException(ex, ct);
+                foreach (var p in chunk)
+                    allResults.Add(Fail(p.To, safeError, kind));
             }
         }
 
@@ -180,27 +201,32 @@ public sealed class OneSignalChannel : NotificationChannelBase
         };
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
+    private static bool HasApplicationError(OneSignalSendResponse? result) =>
+        result is null || string.IsNullOrWhiteSpace(result.Id) || result.Errors is not null;
 
-    private NotifyResult Fail(string to, string error) => new()
+    private static string FormatOneSignalError(OneSignalSendResponse? result, string raw) =>
+        result?.Errors is not null
+            ? $"OneSignal error: {JsonSerializer.Serialize(result.Errors)}"
+            : $"OneSignal returned empty notification ID: {raw}";
+
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "onesignal",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class OneSignalSendRequest
 {

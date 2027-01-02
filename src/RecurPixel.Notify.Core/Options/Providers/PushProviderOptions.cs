@@ -18,6 +18,8 @@ public class ApnsOptions
     public string BundleId { get; set; } = string.Empty;
     /// <summary>The .p8 private key file content.</summary>
     public string PrivateKey { get; set; } = string.Empty;
+    /// <summary>Use Apple's sandbox push endpoint (api.sandbox.push.apple.com) instead of production. Default: false.</summary>
+    public bool UseSandbox { get; set; }
 }
 
 /// <summary>OneSignal credentials.</summary>

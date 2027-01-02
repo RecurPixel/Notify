@@ -235,7 +235,7 @@ public class AdapterRegistrarTests
             opts => opts.Sms = new SmsOptions
             {
                 Provider = "vonage",
-                Vonage   = new VonageOptions { ApiKey = "test-key", ApiSecret = "test-secret" }
+                Vonage   = new VonageOptions { ApiKey = "test-key", ApiSecret = "test-secret", FromNumber = "+15550001111" }
             },
             _ => { });
 

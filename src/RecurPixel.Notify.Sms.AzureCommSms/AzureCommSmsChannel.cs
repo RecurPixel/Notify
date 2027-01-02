@@ -1,13 +1,15 @@
+using Azure;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 using RecurPixel.Notify.Sms.AzureCommSms;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for Azure Communication Services SMS.
-/// Supports native bulk sending via the ACS SMS batch API.
+/// Supports native bulk sending via the ACS SMS batch API when bodies are uniform.
 /// </summary>
 public sealed class AzureCommSmsChannel : NotificationChannelBase
 {
@@ -18,9 +20,7 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="AzureCommSmsChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="AzureCommSmsChannel"/>.</summary>
     public AzureCommSmsChannel(
         IOptions<AzureCommSmsOptions> options,
         IAzureCommSmsClient client,
@@ -36,9 +36,7 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "AzureCommSms: sending SMS to {To}",
-            payload.To);
+        _logger.LogDebug("AzureCommSms: sending SMS to {To}", payload.To);
 
         try
         {
@@ -46,21 +44,13 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
                 from: _options.FromNumber,
                 to: payload.To,
                 message: payload.Body ?? string.Empty,
-                ct: ct);
+                ct: ct).ConfigureAwait(false);
 
             if (!item.Successful)
             {
                 var error = $"ACS SMS error {item.StatusCode}: {item.ErrorMessage}";
-                _logger.LogDebug(
-                    "AzureCommSms: send failed for {To}. {Error}",
-                    payload.To, error);
-
-                return Fail(payload.To, error);
+                return Fail(payload.To, error, HttpDeliveryHelper.ClassifyStatusCode(item.StatusCode), item.StatusCode);
             }
-
-            _logger.LogDebug(
-                "AzureCommSms: SMS sent to {To}. MessageId {MessageId}",
-                payload.To, item.MessageId);
 
             return new NotifyResult
             {
@@ -68,17 +58,26 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
                 Channel = ChannelName,
                 Provider = "azurecommsms",
                 ProviderId = item.MessageId,
+                StatusCode = item.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RequestFailedException ex)
+        {
+            var accessKey = HttpDeliveryHelper.RedactConnectionStringKey(_options.ConnectionString);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ConnectionString, accessKey);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyStatusCode(ex.Status), ex.Status);
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "AzureCommSms: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var accessKey = HttpDeliveryHelper.RedactConnectionStringKey(_options.ConnectionString);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ConnectionString, accessKey);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
@@ -87,26 +86,27 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "AzureCommSms: bulk send to {Count} recipients",
-            payloads.Count);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
+        if (payloads.Count == 0)
+            return new BulkNotifyResult { Results = Array.Empty<NotifyResult>(), Channel = ChannelName, UsedNativeBatch = false };
 
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(100);
+        var firstBody = payloads[0].Body ?? string.Empty;
+        if (!payloads.All(p => string.Equals(p.Body ?? string.Empty, firstBody, StringComparison.Ordinal)))
+            return await base.SendBulkAsync(payloads, ct).ConfigureAwait(false);
 
-        foreach (var chunk in chunks)
+        var allResults = new List<NotifyResult>(payloads.Count);
+        foreach (var chunk in payloads.Chunk(100))
         {
-            var chunkList = chunk.ToList();
-            var recipients = chunkList.Select(p => p.To).ToList();
-            var message = chunkList[0].Body ?? string.Empty;
+            ct.ThrowIfCancellationRequested();
 
+            var recipients = chunk.Select(p => p.To).ToList();
             try
             {
                 var items = await _client.SendBulkAsync(
                     from: _options.FromNumber,
                     to: recipients,
-                    message: message,
-                    ct: ct);
+                    message: firstBody,
+                    ct: ct).ConfigureAwait(false);
 
                 foreach (var item in items)
                 {
@@ -118,21 +118,40 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
                             Channel = ChannelName,
                             Provider = "azurecommsms",
                             ProviderId = item.MessageId,
+                            StatusCode = item.StatusCode,
                             Recipient = item.To,
                             SentAt = DateTime.UtcNow
                         });
                     }
                     else
                     {
-                        allResults.Add(Fail(item.To,
-                            $"ACS SMS error {item.StatusCode}: {item.ErrorMessage}"));
+                        allResults.Add(Fail(
+                            item.To,
+                            $"ACS SMS error {item.StatusCode}: {item.ErrorMessage}",
+                            HttpDeliveryHelper.ClassifyStatusCode(item.StatusCode),
+                            item.StatusCode));
                     }
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (RequestFailedException ex)
+            {
+                var accessKey = HttpDeliveryHelper.RedactConnectionStringKey(_options.ConnectionString);
+                var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ConnectionString, accessKey);
+                var kind = HttpDeliveryHelper.ClassifyStatusCode(ex.Status);
+                foreach (var p in chunk)
+                    allResults.Add(Fail(p.To, safeError, kind, ex.Status));
+            }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "AzureCommSms: exception in bulk chunk");
-                allResults.AddRange(chunkList.Select(p => Fail(p.To, ex.Message)));
+                var accessKey = HttpDeliveryHelper.RedactConnectionStringKey(_options.ConnectionString);
+                var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ConnectionString, accessKey);
+                var kind = HttpDeliveryHelper.ClassifyException(ex, ct);
+                foreach (var p in chunk)
+                    allResults.Add(Fail(p.To, safeError, kind));
             }
         }
 
@@ -144,15 +163,15 @@ public sealed class AzureCommSmsChannel : NotificationChannelBase
         };
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(string to, string error, FailureKind kind, int? statusCode = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "azurecommsms",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
         SentAt = DateTime.UtcNow
     };
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using RecurPixel.Notify;
@@ -37,7 +38,7 @@ public class InAppOptions
     /// Receives the <see cref="InAppNotification"/> and the root <see cref="IServiceProvider"/>
     /// (use it to create a scope for scoped services).
     /// </summary>
-    internal Func<InAppNotification, IServiceProvider, Task<NotifyResult>>? DeliverHandler { get; private set; }
+    internal Func<InAppNotification, IServiceProvider, CancellationToken, Task<NotifyResult>>? DeliverHandler { get; private set; }
 
     /// <summary>
     /// Provides the delivery implementation for in-app notifications.
@@ -52,7 +53,17 @@ public class InAppOptions
     public InAppOptions UseHandler(Func<InAppNotification, Task<NotifyResult>> handler)
     {
         if (handler is null) throw new ArgumentNullException(nameof(handler));
-        DeliverHandler = (notification, _) => handler(notification);
+        DeliverHandler = (notification, _, _) => handler(notification);
+        return this;
+    }
+
+    /// <summary>
+    /// Provides a cancellation-aware delivery implementation for in-app notifications.
+    /// </summary>
+    public InAppOptions UseHandler(Func<InAppNotification, CancellationToken, Task<NotifyResult>> handler)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        DeliverHandler = (notification, _, ct) => handler(notification, ct);
         return this;
     }
 
@@ -65,11 +76,27 @@ public class InAppOptions
         where TService : class
     {
         if (handler is null) throw new ArgumentNullException(nameof(handler));
-        DeliverHandler = async (notification, sp) =>
+        DeliverHandler = async (notification, sp, _) =>
         {
             using var scope = sp.CreateScope();
             var service = scope.ServiceProvider.GetRequiredService<TService>();
             return await handler(notification, service);
+        };
+        return this;
+    }
+
+    /// <summary>
+    /// Provides a cancellation-aware delivery implementation with a scoped <typeparamref name="TService"/>.
+    /// </summary>
+    public InAppOptions UseHandler<TService>(Func<InAppNotification, TService, CancellationToken, Task<NotifyResult>> handler)
+        where TService : class
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        DeliverHandler = async (notification, sp, ct) =>
+        {
+            using var scope = sp.CreateScope();
+            var service = scope.ServiceProvider.GetRequiredService<TService>();
+            return await handler(notification, service, ct);
         };
         return this;
     }
@@ -99,6 +126,12 @@ public class VonageWhatsAppOptions
 
     /// <summary>WhatsApp sender number registered with Vonage.</summary>
     public string FromNumber { get; set; } = string.Empty;
+
+    /// <summary>Use Vonage Messages sandbox endpoint (messages-sandbox.nexmo.com). Default: false.</summary>
+    public bool UseSandbox { get; set; }
+
+    /// <summary>Optional explicit Vonage Messages API endpoint URL. Overrides <see cref="UseSandbox"/> when set.</summary>
+    public string? BaseUrl { get; set; }
 }
 
 /// <summary>Azure Communication Services Email credentials.</summary>
@@ -135,6 +168,21 @@ public class MattermostOptions
 
     /// <summary>Optional override for the channel to post to (e.g. "town-square").</summary>
     public string? Channel { get; set; }
+
+    /// <summary>Allows registering without a static <see cref="WebhookUrl"/> for dynamic overrides.</summary>
+    public bool AllowDynamicOverrides { get; set; }
+
+    /// <summary>Opt-in SSRF guard on static <see cref="WebhookUrl"/> sends. Default: false.</summary>
+    public bool EnableStaticSsrfGuard { get; set; }
+
+    /// <summary>Allows dynamic overrides (and SSRF-guarded static sends) to reach private/loopback networks. Default: false.</summary>
+    public bool AllowPrivateNetworks { get; set; }
+
+    /// <summary>Allows plaintext http:// webhook URLs on dynamic overrides. Default: false.</summary>
+    public bool AllowHttp { get; set; }
+
+    /// <summary>Allows connections to cloud metadata endpoints. Default: false.</summary>
+    public bool AllowCloudMetadata { get; set; }
 }
 
 /// <summary>Rocket.Chat incoming webhook credentials.</summary>
@@ -148,4 +196,19 @@ public class RocketChatOptions
 
     /// <summary>Optional override for the channel to post to (e.g. "#general").</summary>
     public string? Channel { get; set; }
+
+    /// <summary>Allows registering without a static <see cref="WebhookUrl"/> for dynamic overrides.</summary>
+    public bool AllowDynamicOverrides { get; set; }
+
+    /// <summary>Opt-in SSRF guard on static <see cref="WebhookUrl"/> sends. Default: false.</summary>
+    public bool EnableStaticSsrfGuard { get; set; }
+
+    /// <summary>Allows dynamic overrides (and SSRF-guarded static sends) to reach private/loopback networks. Default: false.</summary>
+    public bool AllowPrivateNetworks { get; set; }
+
+    /// <summary>Allows plaintext http:// webhook URLs on dynamic overrides. Default: false.</summary>
+    public bool AllowHttp { get; set; }
+
+    /// <summary>Allows connections to cloud metadata endpoints. Default: false.</summary>
+    public bool AllowCloudMetadata { get; set; }
 }

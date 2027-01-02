@@ -1,81 +1,131 @@
 using FirebaseAdmin;
 using FirebaseAdmin.Messaging;
 using Google.Apis.Auth.OAuth2;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Push.Fcm;
 
-/// <summary>
-/// Result of a single FCM send within a multicast batch.
-/// Returned by <see cref="IFcmMessagingClient.SendMulticastAsync"/> in the same order
-/// as the input tokens.
-/// </summary>
 internal sealed class FcmSendResponse
 {
-    /// <summary>True if FCM accepted the message for this token.</summary>
     public bool IsSuccess { get; init; }
-
-    /// <summary>FCM message ID on success; null on failure.</summary>
     public string? MessageId { get; init; }
-
-    /// <summary>Error message on failure; null on success.</summary>
     public string? Error { get; init; }
+    public FailureKind? FailureKind { get; init; }
 }
 
-/// <summary>
-/// Abstracts Firebase Cloud Messaging calls for testability.
-/// The real implementation calls the Firebase Admin SDK.
-/// Tests inject a mock — no Firebase credentials needed in tests.
-/// </summary>
 internal interface IFcmMessagingClient
 {
-    /// <summary>Sends a single push notification to one device token.</summary>
     Task<string> SendAsync(
         string token,
         string? title,
         string body,
         CancellationToken ct);
 
-    /// <summary>
-    /// Sends a push notification to multiple device tokens in one API call (multicast).
-    /// Returns one <see cref="FcmSendResponse"/> per token, in the same order as
-    /// <paramref name="tokens"/>.
-    /// </summary>
     Task<IReadOnlyList<FcmSendResponse>> SendMulticastAsync(
         IReadOnlyList<string> tokens,
         string? title,
         string body,
         CancellationToken ct);
-}
-
-/// <summary>
-/// Real <see cref="IFcmMessagingClient"/> implementation backed by the Firebase Admin SDK.
-/// Firebase app initialisation is idempotent — safe to call from multiple registrations.
-/// </summary>
-internal sealed class FirebaseMessagingClient : IFcmMessagingClient
-{
-    private static readonly object _initLock = new();
 
     /// <summary>
-    /// Initialises the default Firebase app if it has not already been initialised.
-    /// Thread-safe. Accepts a full JSON string or an absolute file path.
+    /// Sends distinct per-recipient messages in a single FCM batch (up to 500).
+    /// Default implementation falls back to <see cref="SendAsync"/> for existing mocks.
     /// </summary>
-    internal static void EnsureInitialized(string serviceAccountJson)
+    async Task<IReadOnlyList<FcmSendResponse>> SendEachAsync(
+        IReadOnlyList<NotificationPayload> payloads,
+        CancellationToken ct)
     {
-        if (FirebaseApp.DefaultInstance is not null) return;
-
-        lock (_initLock)
+        var results = new List<FcmSendResponse>(payloads.Count);
+        foreach (var p in payloads)
         {
-            if (FirebaseApp.DefaultInstance is not null) return;
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var id = await SendAsync(p.To, p.Subject, p.Body, ct).ConfigureAwait(false);
+                results.Add(new FcmSendResponse { IsSuccess = true, MessageId = id });
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                results.Add(new FcmSendResponse
+                {
+                    IsSuccess = false,
+                    Error = ex.Message,
+                    FailureKind = FirebaseMessagingClient.ClassifyException(ex, ct)
+                });
+            }
+        }
+        return results;
+    }
+}
 
-            var credential = File.Exists(serviceAccountJson)
-                ? GoogleCredential.FromFile(serviceAccountJson)
-                : GoogleCredential.FromJson(serviceAccountJson);
+internal sealed class FirebaseMessagingClient : IFcmMessagingClient
+{
+    private static readonly object InitLock = new();
+    private readonly string _appName;
 
-            FirebaseApp.Create(new AppOptions { Credential = credential });
+    public FirebaseMessagingClient() : this(null) { }
+
+    public FirebaseMessagingClient(string? projectId)
+    {
+        _appName = BuildAppName(projectId);
+    }
+
+    internal static string BuildAppName(string? projectId) =>
+        string.IsNullOrWhiteSpace(projectId)
+            ? "RecurPixel.Notify:default"
+            : $"RecurPixel.Notify:{projectId.Trim()}";
+
+    internal static void EnsureInitialized(string serviceAccountJson, string? projectId = null)
+    {
+        var appName = BuildAppName(projectId);
+        if (FirebaseApp.GetInstance(appName) is not null)
+            return;
+        if (string.IsNullOrWhiteSpace(projectId) && FirebaseApp.DefaultInstance is not null)
+            return;
+
+        lock (InitLock)
+        {
+            if (FirebaseApp.GetInstance(appName) is not null)
+                return;
+            if (string.IsNullOrWhiteSpace(projectId) && FirebaseApp.DefaultInstance is not null)
+                return;
+
+            GoogleCredential credential;
+            if (serviceAccountJson.TrimStart().StartsWith('{'))
+            {
+                credential = GoogleCredential.FromJson(serviceAccountJson);
+            }
+            else if (File.Exists(serviceAccountJson))
+            {
+                credential = GoogleCredential.FromFile(serviceAccountJson);
+            }
+            else
+            {
+                throw new FileNotFoundException(
+                    "FCM service account credential file was not found.",
+                    serviceAccountJson);
+            }
+
+            var appOptions = new AppOptions { Credential = credential };
+            if (!string.IsNullOrWhiteSpace(projectId))
+                appOptions.ProjectId = projectId.Trim();
+
+            FirebaseApp.Create(appOptions, appName);
         }
     }
 
-    /// <inheritdoc />
+    private FirebaseMessaging GetMessaging()
+    {
+        var app = FirebaseApp.GetInstance(_appName)
+            ?? FirebaseApp.DefaultInstance
+            ?? throw new InvalidOperationException($"Firebase app '{_appName}' is not initialized.");
+        return FirebaseMessaging.GetMessaging(app);
+    }
+
     public async Task<string> SendAsync(
         string token,
         string? title,
@@ -88,10 +138,9 @@ internal sealed class FirebaseMessagingClient : IFcmMessagingClient
             Notification = new Notification { Title = title, Body = body }
         };
 
-        return await FirebaseMessaging.DefaultInstance.SendAsync(message, ct);
+        return await GetMessaging().SendAsync(message, ct).ConfigureAwait(false);
     }
 
-    /// <inheritdoc />
     public async Task<IReadOnlyList<FcmSendResponse>> SendMulticastAsync(
         IReadOnlyList<string> tokens,
         string? title,
@@ -104,17 +153,51 @@ internal sealed class FirebaseMessagingClient : IFcmMessagingClient
             Notification = new Notification { Title = title, Body = body }
         };
 
-        var batch = await FirebaseMessaging.DefaultInstance
-            .SendEachForMulticastAsync(message, ct);
-
-        // Firebase guarantees one response per token in the same order as input
-        return batch.Responses
-            .Select(r => new FcmSendResponse
-            {
-                IsSuccess = r.IsSuccess,
-                MessageId = r.MessageId,
-                Error = r.Exception?.Message
-            })
-            .ToList();
+        var batch = await GetMessaging().SendEachForMulticastAsync(message, ct).ConfigureAwait(false);
+        return MapResponses(batch.Responses, ct);
     }
+
+    public async Task<IReadOnlyList<FcmSendResponse>> SendEachAsync(
+        IReadOnlyList<NotificationPayload> payloads,
+        CancellationToken ct)
+    {
+        var messages = payloads.Select(p => new Message
+        {
+            Token = p.To,
+            Notification = new Notification { Title = p.Subject, Body = p.Body }
+        }).ToList();
+
+        var batch = await GetMessaging().SendEachAsync(messages, ct).ConfigureAwait(false);
+        return MapResponses(batch.Responses, ct);
+    }
+
+    internal static FailureKind ClassifyException(Exception ex, CancellationToken ct)
+    {
+        if (ex is FirebaseMessagingException fcmEx)
+        {
+            return fcmEx.MessagingErrorCode switch
+            {
+                MessagingErrorCode.Unregistered => FailureKind.Terminal,
+                MessagingErrorCode.SenderIdMismatch => FailureKind.Terminal,
+                MessagingErrorCode.InvalidArgument => FailureKind.InvalidPayload,
+                MessagingErrorCode.QuotaExceeded => FailureKind.RateLimited,
+                MessagingErrorCode.Unavailable => FailureKind.Transient,
+                MessagingErrorCode.Internal => FailureKind.Transient,
+                _ => fcmEx.HttpResponse is not null
+                    ? HttpDeliveryHelper.ClassifyStatusCode(fcmEx.HttpResponse.StatusCode)
+                    : FailureKind.Unknown
+            };
+        }
+
+        return HttpDeliveryHelper.ClassifyException(ex, ct);
+    }
+
+    private static List<FcmSendResponse> MapResponses(IReadOnlyList<SendResponse> responses, CancellationToken ct) =>
+        responses.Select(r => new FcmSendResponse
+        {
+            IsSuccess = r.IsSuccess,
+            MessageId = r.MessageId,
+            Error = r.Exception?.Message,
+            FailureKind = r.Exception is null ? null : ClassifyException(r.Exception, ct)
+        }).ToList();
 }

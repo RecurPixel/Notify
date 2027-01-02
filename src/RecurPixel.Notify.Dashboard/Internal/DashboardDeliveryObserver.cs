@@ -9,10 +9,11 @@ namespace RecurPixel.Notify.Dashboard;
 /// Registered as a singleton; creates a DI scope per invocation so the store
 /// may be scoped (e.g. wrapping a DbContext).
 /// </summary>
-internal sealed class DashboardDeliveryObserver : INotifyDeliveryObserver
+internal sealed class DashboardDeliveryObserver : INotifyDeliveryObserver, IDisposable
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<DashboardDeliveryObserver> _logger;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     public DashboardDeliveryObserver(
         IServiceProvider serviceProvider,
@@ -25,18 +26,40 @@ internal sealed class DashboardDeliveryObserver : INotifyDeliveryObserver
     /// <inheritdoc/>
     public async Task OnDeliveryAsync(NotifyResult result, CancellationToken ct = default)
     {
-        using var scope = _serviceProvider.CreateScope();
-        var store = scope.ServiceProvider.GetService<INotificationLogStore>();
-
-        if (store is null)
+        await _writeLock.WaitAsync(ct);
+        try
         {
-            _logger.LogDebug(
-                "Dashboard: INotificationLogStore is not registered — " +
-                "call AddNotifyDashboardEfCore() or register your own INotificationLogStore.");
-            return;
-        }
+            using var scope = _serviceProvider.CreateScope();
+            var store = scope.ServiceProvider.GetService<INotificationLogStore>();
 
-        var log = NotificationLog.FromResult(result);
-        await store.AddAsync(log, ct);
+            if (store is null)
+            {
+                _logger.LogDebug(
+                    "Dashboard: INotificationLogStore is not registered — " +
+                    "call AddNotifyDashboardEfCore() or register your own INotificationLogStore.");
+                return;
+            }
+
+            var log = NotificationLog.FromResult(result);
+            await store.AddAsync(log, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Dashboard: failed to persist delivery log for channel={Channel} provider={Provider}",
+                result.Channel,
+                result.Provider);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
+
+    public void Dispose() => _writeLock.Dispose();
 }

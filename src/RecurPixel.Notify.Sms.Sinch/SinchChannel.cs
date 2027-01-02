@@ -5,12 +5,13 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for Sinch SMS delivery.
-/// Supports native batch sending via the Sinch Batch SMS API.
+/// Supports native batch sending via the Sinch Batch SMS API when bodies are uniform.
 /// </summary>
 public sealed class SinchChannel : NotificationChannelBase
 {
@@ -21,9 +22,7 @@ public sealed class SinchChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="SinchChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="SinchChannel"/>.</summary>
     public SinchChannel(
         IOptions<SinchOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -39,14 +38,11 @@ public sealed class SinchChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Sinch: sending SMS to {To}",
-            payload.To);
+        _logger.LogDebug("Sinch: sending SMS to {To}", payload.To);
 
         try
         {
-            var url = $"https://us.sms.api.sinch.com/xms/v1/{_options.ServicePlanId}/batches";
-
+            var url = ResolveEndpoint();
             var body = new SinchSendRequest
             {
                 From = _options.FromNumber,
@@ -56,118 +52,141 @@ public sealed class SinchChannel : NotificationChannelBase
 
             var http = _httpClientFactory.CreateClient("sms:sinch");
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Bearer", _options.ApiToken);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiToken);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Sinch: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecrets(raw, _options.ServicePlanId, _options.ApiToken);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<SinchSendResponse>(raw, JsonOptions);
-            var messageId = result?.Id;
-
-            _logger.LogDebug(
-                "Sinch: SMS sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<SinchSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "sinch",
-                ProviderId = messageId,
+                ProviderId = result?.Id,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Sinch: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ServicePlanId, _options.ApiToken);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Uses Sinch Batch SMS API — sends to multiple recipients in a single call.
-    /// Payloads are chunked into batches of 1000 — the Sinch batch API limit.
-    /// </remarks>
     public override async Task<BulkNotifyResult> SendBulkAsync(
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Sinch: bulk send to {Count} recipients",
-            payloads.Count);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
+        if (payloads.Count == 0)
+            return new BulkNotifyResult { Results = Array.Empty<NotifyResult>(), Channel = ChannelName, UsedNativeBatch = false };
 
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(1000);
-        var url = $"https://us.sms.api.sinch.com/xms/v1/{_options.ServicePlanId}/batches";
+        var firstBody = payloads[0].Body ?? string.Empty;
+        if (!payloads.All(p => string.Equals(p.Body ?? string.Empty, firstBody, StringComparison.Ordinal)))
+            return await base.SendBulkAsync(payloads, ct).ConfigureAwait(false);
 
-        foreach (var chunk in chunks)
+        var allResults = new List<NotifyResult>(payloads.Count);
+        string url;
+        try
         {
-            var chunkList = chunk.ToList();
+            url = ResolveEndpoint();
+        }
+        catch (Exception ex)
+        {
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ServicePlanId, _options.ApiToken);
+            return new BulkNotifyResult
+            {
+                Results = payloads.Select(p => Fail(p.To, safeError, FailureKind.InvalidPayload)).ToList(),
+                Channel = ChannelName,
+                UsedNativeBatch = true
+            };
+        }
+
+        foreach (var chunk in payloads.Chunk(1000))
+        {
+            ct.ThrowIfCancellationRequested();
 
             try
             {
-                // Sinch batch API supports one body for all recipients in the batch
-                // Use the first payload body — for distinct bodies, base loop is preferred
                 var body = new SinchSendRequest
                 {
                     From = _options.FromNumber,
-                    To = chunkList.Select(p => p.To).ToArray(),
-                    Body = chunkList[0].Body ?? string.Empty
+                    To = chunk.Select(p => p.To).Distinct(StringComparer.Ordinal).ToArray(),
+                    Body = firstBody
                 };
 
                 var http = _httpClientFactory.CreateClient("sms:sinch");
                 using var request = new HttpRequestMessage(HttpMethod.Post, url);
-                request.Headers.Authorization =
-                    new AuthenticationHeaderValue("Bearer", _options.ApiToken);
-                request.Content = JsonContent.Create(body, options: JsonOptions);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiToken);
+                request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-                var response = await http.SendAsync(request, ct);
-                var raw = await response.Content.ReadAsStringAsync(ct);
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug(
-                        "Sinch: bulk chunk failed. Status {Status}. Body {Body}",
-                        (int)response.StatusCode, raw);
+                    var safeRaw = HttpDeliveryHelper.RedactSecrets(raw, _options.ServicePlanId, _options.ApiToken);
+                    var kind = HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode);
+                    var retryAfter = HttpDeliveryHelper.ExtractRetryAfter(response);
+                    var error = $"HTTP {(int)response.StatusCode}: {safeRaw}";
 
-                    allResults.AddRange(chunkList.Select(p =>
-                        Fail(p.To, $"HTTP {(int)response.StatusCode}: {raw}")));
+                    foreach (var p in chunk)
+                        allResults.Add(Fail(p.To, error, kind, (int)response.StatusCode, retryAfter));
                     continue;
                 }
 
-                var result = JsonSerializer.Deserialize<SinchSendResponse>(raw, JsonOptions);
+                var result = string.IsNullOrWhiteSpace(raw)
+                    ? null
+                    : JsonSerializer.Deserialize<SinchSendResponse>(raw, NotifyJsonOptions.SnakeCase);
                 var messageId = result?.Id;
 
-                allResults.AddRange(chunkList.Select(p => new NotifyResult
+                foreach (var p in chunk)
                 {
-                    Success = true,
-                    Channel = ChannelName,
-                    Provider = "sinch",
-                    ProviderId = messageId,
-                    Recipient = p.To,
-                    SentAt = DateTime.UtcNow
-                }));
+                    allResults.Add(new NotifyResult
+                    {
+                        Success = true,
+                        Channel = ChannelName,
+                        Provider = "sinch",
+                        ProviderId = messageId,
+                        StatusCode = (int)response.StatusCode,
+                        Recipient = p.To,
+                        SentAt = DateTime.UtcNow
+                    });
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Sinch: exception in bulk chunk");
-                allResults.AddRange(chunkList.Select(p => Fail(p.To, ex.Message)));
+                var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ServicePlanId, _options.ApiToken);
+                var kind = HttpDeliveryHelper.ClassifyException(ex, ct);
+                foreach (var p in chunk)
+                    allResults.Add(Fail(p.To, safeError, kind));
             }
         }
 
@@ -179,27 +198,47 @@ public sealed class SinchChannel : NotificationChannelBase
         };
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
+    private string ResolveEndpoint()
+    {
+        if (string.IsNullOrWhiteSpace(_options.ServicePlanId) ||
+            _options.ServicePlanId.IndexOfAny(['/', '\\', '?', '#', ' ']) >= 0 ||
+            _options.ServicePlanId.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("SinchOptions.ServicePlanId contains invalid characters.");
+        }
 
-    private NotifyResult Fail(string to, string error) => new()
+        var baseUrl = !string.IsNullOrWhiteSpace(_options.BaseUrl)
+            ? _options.BaseUrl!.TrimEnd('/')
+            : _options.Region?.ToLowerInvariant() switch
+            {
+                "eu" => "https://eu.sms.api.sinch.com",
+                "au" => "https://au.sms.api.sinch.com",
+                "br" => "https://br.sms.api.sinch.com",
+                "ca" => "https://ca.sms.api.sinch.com",
+                _ => "https://us.sms.api.sinch.com"
+            };
+
+        return $"{baseUrl}/xms/v1/{Uri.EscapeDataString(_options.ServicePlanId)}/batches";
+    }
+
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "sinch",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class SinchSendRequest
 {

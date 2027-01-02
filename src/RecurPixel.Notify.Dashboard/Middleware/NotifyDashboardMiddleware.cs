@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -65,7 +66,9 @@ public sealed class NotifyDashboardMiddleware
                 string.IsNullOrEmpty(path) ||
                 path.Equals("/", StringComparison.Ordinal) ||
                 path.Equals("/index.html", StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+                path.Equals("/api/stats", StringComparison.OrdinalIgnoreCase) ||
+                path.Equals("/api/logs", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/api/logs/batch/", StringComparison.OrdinalIgnoreCase);
 
             if (!isRootMatch)
             {
@@ -80,6 +83,10 @@ public sealed class NotifyDashboardMiddleware
             return;
         }
 
+        context.Response.Headers["Cache-Control"] = "no-store";
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers["X-Frame-Options"] = "DENY";
+
         if (!await IsAuthorizedAsync(context))
         {
             var isAuthenticated = context.User.Identity?.IsAuthenticated == true;
@@ -89,10 +96,6 @@ public sealed class NotifyDashboardMiddleware
             await context.Response.WriteAsync(isAuthenticated ? "Forbidden" : "Unauthorized");
             return;
         }
-
-        context.Response.Headers["Cache-Control"] = "no-store";
-        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        context.Response.Headers["X-Frame-Options"] = "DENY";
 
         var relative = path.Substring(_prefix.Length).TrimStart('/');
 
@@ -173,7 +176,7 @@ public sealed class NotifyDashboardMiddleware
         // GET /api/logs
         if (apiPath.Equals("logs", StringComparison.OrdinalIgnoreCase))
         {
-            var query = ParseQuery(context.Request.Query);
+            var query = ParseQuery(context.Request.Query, _options.PageSize);
             var results = await store.QueryAsync(query, context.RequestAborted);
             await WriteJsonAsync(context, results);
             return;
@@ -199,8 +202,10 @@ public sealed class NotifyDashboardMiddleware
 
     // ── Query parsing ─────────────────────────────────────────────────────────
 
-    private static NotificationLogQuery ParseQuery(IQueryCollection q)
+    private static NotificationLogQuery ParseQuery(IQueryCollection q, int defaultPageSize)
     {
+        const DateTimeStyles utcStyles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+
         return new NotificationLogQuery
         {
             Channel   = NullIfEmpty(q["channel"]),
@@ -208,19 +213,21 @@ public sealed class NotifyDashboardMiddleware
             Success   = q.TryGetValue("status", out var status)
                 ? status == "success" ? true : status == "failed" ? false : null
                 : null,
-            From      = q.TryGetValue("from", out var from) && DateTime.TryParse(from, out var fromDt)
-                ? fromDt.ToUniversalTime()
+            From      = q.TryGetValue("from", out var from) &&
+                        DateTimeOffset.TryParse(from, CultureInfo.InvariantCulture, utcStyles, out var fromDto)
+                ? fromDto.UtcDateTime
                 : null,
-            To        = q.TryGetValue("to", out var to) && DateTime.TryParse(to, out var toDt)
-                ? toDt.ToUniversalTime()
+            To        = q.TryGetValue("to", out var to) &&
+                        DateTimeOffset.TryParse(to, CultureInfo.InvariantCulture, utcStyles, out var toDto)
+                ? toDto.UtcDateTime
                 : null,
             Recipient = NullIfEmpty(q["recipient"]),
             EventName = NullIfEmpty(q["eventName"]),
             IsBulk    = q.TryGetValue("isBulk", out var isBulk) && bool.TryParse(isBulk, out var bulkBool)
                 ? bulkBool
                 : null,
-            Page      = q.TryGetValue("page",     out var page)     && int.TryParse(page,     out var pageNum) ? pageNum : 1,
-            PageSize  = q.TryGetValue("pageSize",  out var pageSize) && int.TryParse(pageSize,  out var ps)    ? ps      : 50,
+            Page      = q.TryGetValue("page",     out var page)     && int.TryParse(page,     NumberStyles.Integer, CultureInfo.InvariantCulture, out var pageNum) ? pageNum : 1,
+            PageSize  = q.TryGetValue("pageSize", out var pageSize) && int.TryParse(pageSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ps)      ? ps      : defaultPageSize,
         };
     }
 

@@ -17,12 +17,17 @@ internal sealed class AzureCommEmailRegistrar : IAdapterRegistrar
     public void Register(IServiceCollection services, NotifyOptions options)
     {
         var opts = options.Email!.AzureCommEmail!;
-        services.AddSingleton(Options.Create(opts));
+        services.Configure<AzureCommEmailOptions>(o =>
+        {
+            o.ConnectionString = opts.ConnectionString;
+            o.FromEmail        = opts.FromEmail;
+            o.FromName         = opts.FromName;
+        });
 
-        services.AddSingleton<IAzureCommEmailClient>(_ =>
-            new AzureCommEmailClientWrapper(new EmailClient(opts.ConnectionString)));
+        services.TryAddSingleton<IAzureCommEmailClient>(sp =>
+            new AzureCommEmailClientWrapper(
+                new EmailClient(sp.GetRequiredService<IOptions<AzureCommEmailOptions>>().Value.ConnectionString)));
 
-        services.AddSingleton<AzureCommEmailChannel>();
         services.TryAddKeyedSingleton<INotificationChannel, AzureCommEmailChannel>("email:azurecommemail");
     }
 }

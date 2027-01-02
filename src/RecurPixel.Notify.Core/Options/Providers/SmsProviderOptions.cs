@@ -30,6 +30,10 @@ public class SinchOptions
     public string ServicePlanId { get; set; } = string.Empty;
     public string ApiToken { get; set; } = string.Empty;
     public string FromNumber { get; set; } = string.Empty;
+    /// <summary>Sinch region: "us" (default), "eu", "au", "br", or "ca".</summary>
+    public string Region { get; set; } = "us";
+    /// <summary>Optional explicit Sinch SMS API base URL. Overrides <see cref="Region"/> when set.</summary>
+    public string? BaseUrl { get; set; }
 }
 
 /// <summary>MessageBird credentials.</summary>

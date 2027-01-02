@@ -1,12 +1,13 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for in-app / inbox delivery.
-/// Invokes the handler registered via <c>OnDeliver</c> on every send.
+/// Invokes the handler registered via <c>UseHandler</c> on every send.
 /// Storage, SignalR, queuing, and persistence are entirely user-owned.
 /// </summary>
 public sealed class InAppChannel : NotificationChannelBase
@@ -44,13 +45,13 @@ public sealed class InAppChannel : NotificationChannelBase
         {
             const string error =
                 "InApp delivery handler not configured. " +
-                "Call AddInAppChannel(inApp => inApp.OnDeliver(...)) to register a handler.";
+                "Call AddInAppChannel(inApp => inApp.UseHandler(...)) to register a handler.";
 
             _logger.LogDebug(
                 "InApp: no handler configured for recipient {Recipient}",
                 payload.To);
 
-            return Fail(payload, error);
+            return Fail(payload, error, FailureKind.Terminal);
         }
 
         var notification = new InAppNotification
@@ -58,12 +59,15 @@ public sealed class InAppChannel : NotificationChannelBase
             UserId = payload.To,
             Subject = payload.Subject,
             Body = payload.Body,
-            Metadata = payload.Metadata
+            Metadata = EmailContentHelper.StripSensitiveMetadata(payload.Metadata) ?? []
         };
 
         try
         {
-            var result = await _options.DeliverHandler(notification, _serviceProvider);
+            var result = await _options.DeliverHandler(notification, _serviceProvider, ct);
+
+            if (result is null)
+                return Fail(payload, "InApp delivery handler returned null.", FailureKind.Unknown);
 
             // Ensure the result always carries channel identity and recipient
             result.Channel = ChannelName;
@@ -84,23 +88,31 @@ public sealed class InAppChannel : NotificationChannelBase
 
             return result;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex,
                 "InApp: exception in handler for recipient {Recipient}",
                 payload.To);
 
-            return Fail(payload, ex.Message);
+            return Fail(payload, ex.Message, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    private NotifyResult Fail(NotificationPayload payload, string error) => new()
+    private NotifyResult Fail(
+        NotificationPayload payload,
+        string error,
+        FailureKind kind = FailureKind.Unknown) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "inapp",
         Recipient = payload.To,
         Error = error,
+        FailureKind = kind,
         SentAt = DateTime.UtcNow
     };
 }

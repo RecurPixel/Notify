@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -22,6 +23,9 @@ internal sealed class TwilioSmsRegistrar : IAdapterRegistrar
             o.AuthToken  = opts.AuthToken;
             o.FromNumber = opts.FromNumber;
         });
-        services.TryAddKeyedSingleton<INotificationChannel, TwilioSmsChannel>("sms:twilio");
+        services.AddHttpClient(OptionsName, http =>
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
+        services.TryAddKeyedSingleton<INotificationChannel, TwilioSmsChannel>(OptionsName);
     }
 }

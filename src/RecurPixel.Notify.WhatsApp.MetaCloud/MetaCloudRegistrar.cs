@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -18,9 +19,11 @@ internal sealed class MetaCloudRegistrar : IAdapterRegistrar
         {
             o.AccessToken   = opts.AccessToken;
             o.PhoneNumberId = opts.PhoneNumberId;
+            o.ApiVersion    = opts.ApiVersion;
         });
         services.AddHttpClient("whatsapp:metacloud", http =>
-            http.Timeout = TimeSpan.FromSeconds(30));
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
         services.TryAddKeyedSingleton<INotificationChannel, MetaCloudWhatsAppChannel>("whatsapp:metacloud");
     }
 }

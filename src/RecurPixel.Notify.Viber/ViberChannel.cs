@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -46,6 +47,13 @@ public sealed class ViberChannel : NotificationChannelBase
 
         try
         {
+            var text = string.IsNullOrWhiteSpace(payload.Subject)
+                ? payload.Body ?? string.Empty
+                : $"{payload.Subject}\n\n{payload.Body}";
+
+            if (string.IsNullOrWhiteSpace(text))
+                return Fail(payload, "Message text cannot be empty.", FailureKind.InvalidPayload);
+
             var body = new ViberSendRequest
             {
                 Receiver = payload.To,
@@ -55,9 +63,7 @@ public sealed class ViberChannel : NotificationChannelBase
                     Avatar = _options.SenderAvatarUrl
                 },
                 Type = "text",
-                Text = string.IsNullOrWhiteSpace(payload.Subject)
-                           ? payload.Body
-                           : $"{payload.Subject}\n\n{payload.Body}"
+                Text = text
             };
 
             var http = _httpClientFactory.CreateClient("viber:default");
@@ -65,16 +71,23 @@ public sealed class ViberChannel : NotificationChannelBase
             request.Headers.Add("X-Viber-Auth-Token", _options.BotAuthToken);
             request.Content = JsonContent.Create(body, options: JsonOptions);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            var statusCode = (int)response.StatusCode;
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct);
 
             if (!response.IsSuccessStatusCode)
             {
+                var redactedRaw = HttpDeliveryHelper.RedactSecret(raw, _options.BotAuthToken);
                 _logger.LogDebug(
                     "Viber: send failed for user {UserId}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
+                    payload.To, statusCode, redactedRaw);
 
-                return Fail(payload, $"HTTP {(int)response.StatusCode}: {raw}");
+                return Fail(
+                    payload,
+                    $"HTTP {statusCode}: {redactedRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    statusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
             var result = JsonSerializer.Deserialize<ViberSendResponse>(raw, JsonOptions);
@@ -82,13 +95,15 @@ public sealed class ViberChannel : NotificationChannelBase
             // Viber status 0 = success. Non-zero = failure even on HTTP 200.
             if (result?.Status != 0)
             {
-                var errorMessage = $"Viber status {result?.Status}: {result?.StatusMessage}";
+                var errorMessage = HttpDeliveryHelper.RedactSecret(
+                    $"Viber status {result?.Status}: {result?.StatusMessage}",
+                    _options.BotAuthToken);
 
                 _logger.LogDebug(
                     "Viber: API error for user {UserId}. {Error}",
                     payload.To, errorMessage);
 
-                return Fail(payload, errorMessage);
+                return Fail(payload, errorMessage, FailureKind.Terminal, statusCode);
             }
 
             var messageToken = result.MessageToken?.ToString();
@@ -104,8 +119,13 @@ public sealed class ViberChannel : NotificationChannelBase
                 Provider = "viber",
                 ProviderId = messageToken,
                 Recipient = payload.To,
+                StatusCode = statusCode,
                 SentAt = DateTime.UtcNow
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -113,19 +133,30 @@ public sealed class ViberChannel : NotificationChannelBase
                 "Viber: exception sending to user {UserId}",
                 payload.To);
 
-            return Fail(payload, ex.Message);
+            return Fail(
+                payload,
+                HttpDeliveryHelper.RedactSecret(ex.Message, _options.BotAuthToken),
+                HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    private NotifyResult Fail(NotificationPayload payload, string error) => new()
+    private NotifyResult Fail(
+        NotificationPayload payload,
+        string error,
+        FailureKind kind = FailureKind.Unknown,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "viber",
         Recipient = payload.To,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
 

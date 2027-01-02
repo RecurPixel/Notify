@@ -21,8 +21,9 @@ internal sealed class SmtpRegistrar : IAdapterRegistrar
             o.Username  = opts.Username;
             o.Password  = opts.Password;
             o.UseSsl    = opts.UseSsl;
-            o.FromEmail = opts.FromEmail;
-            o.FromName  = opts.FromName;
+            o.FromEmail      = opts.FromEmail;
+            o.FromName       = opts.FromName;
+            o.TimeoutSeconds = opts.TimeoutSeconds;
         });
         services.TryAddKeyedSingleton<INotificationChannel, SmtpChannel>("email:smtp");
     }

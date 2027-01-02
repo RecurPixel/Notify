@@ -5,12 +5,12 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for Resend email delivery.
-/// Resend has no native batch API — bulk is handled by the base class loop.
 /// </summary>
 public sealed class ResendChannel : NotificationChannelBase
 {
@@ -23,9 +23,7 @@ public sealed class ResendChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "email";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="ResendChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="ResendChannel"/>.</summary>
     public ResendChannel(
         IOptions<ResendOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -41,90 +39,82 @@ public sealed class ResendChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Resend: sending email to {To}",
-            payload.To);
+        _logger.LogDebug("Resend: sending email to {To}", payload.To);
 
         try
         {
+            var isHtml = EmailContentHelper.IsHtml(payload);
             var body = new ResendSendRequest
             {
-                From = $"{_options.FromName} <{_options.FromEmail}>",
+                From = EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName),
                 To = new[] { payload.To },
                 Subject = payload.Subject ?? string.Empty,
-                Html = IsHtml(payload.Body) ? payload.Body : null,
-                Text = IsHtml(payload.Body) ? null : payload.Body
+                Html = isHtml ? payload.Body : null,
+                Text = isHtml ? null : payload.Body
             };
 
             var http = _httpClientFactory.CreateClient("email:resend");
             using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Bearer", _options.ApiKey);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Resend: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ApiKey);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<ResendSendResponse>(raw, JsonOptions);
-            var messageId = result?.Id;
-
-            _logger.LogDebug(
-                "Resend: email sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<ResendSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "resend",
-                ProviderId = messageId,
+                ProviderId = result?.Id,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Resend: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private static bool IsHtml(string? body) =>
-        body is not null && body.TrimStart().StartsWith("<");
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "resend",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class ResendSendRequest
 {

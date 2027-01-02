@@ -107,8 +107,9 @@ internal sealed class ChannelDispatcher
             finalResult = result;
             return result;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex)
         {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             // Re-throw DI/config resolution errors from ResolveAdapter on fallback — loud failures by design
             throw;
         }
@@ -299,7 +300,7 @@ internal sealed class ChannelDispatcher
     }
 
     private (string? defaultProvider, string? fallback, Dictionary<string, NamedProviderDefinition>? namedProviders, bool isMultiProviderChannel)
-        GetChannelConfig(string channelName) => channelName switch
+        GetChannelConfig(string channelName) => channelName.ToLowerInvariant() switch
         {
             "email" => (_notifyOptions.Email?.Provider, _notifyOptions.Email?.Fallback, _notifyOptions.Email?.Providers, true),
             "sms" => (_notifyOptions.Sms?.Provider, _notifyOptions.Sms?.Fallback, _notifyOptions.Sms?.Providers, true),
@@ -322,11 +323,18 @@ internal sealed class ChannelDispatcher
     {
         var adapter = _serviceProvider.GetKeyedService<INotificationChannel>(key);
         if (adapter is null)
+        {
+            var isMulti = channelName.ToLowerInvariant() is "email" or "sms" or "push" or "whatsapp";
+            var hint = isMulti
+                ? $"  3. Register the provider package explicitly (e.g. services.AddRecurPixel... / Add<Provider>Channel(...)) before AddRecurPixelNotifyOrchestrator()."
+                : $"  3. Register explicitly: services.Add{FormatChannelRegistrationName(channelName)}Channel(...) before AddRecurPixelNotifyOrchestrator().";
+
             throw new InvalidOperationException(
                 $"No adapter registered for key '{key}'. Possible causes:\n" +
                 $"  1. The NuGet package for this provider is not installed.\n" +
                 $"  2. Called AddNotifyOptions() alone — use AddRecurPixelNotify(options, orchestrator) instead.\n" +
-                $"  3. Register explicitly: services.Add{FormatChannelRegistrationName(channelName)}Channel(...) before AddRecurPixelNotifyOrchestrator().");
+                hint);
+        }
         return adapter;
     }
 

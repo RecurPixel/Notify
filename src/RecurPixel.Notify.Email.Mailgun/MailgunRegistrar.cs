@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -20,9 +21,12 @@ internal sealed class MailgunRegistrar : IAdapterRegistrar
             o.Domain    = opts.Domain;
             o.FromEmail = opts.FromEmail;
             o.FromName  = opts.FromName;
+            o.Region    = opts.Region;
+            o.BaseUrl   = opts.BaseUrl;
         });
         services.AddHttpClient("email:mailgun", http =>
-            http.Timeout = TimeSpan.FromSeconds(30));
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
         services.TryAddKeyedSingleton<INotificationChannel, MailgunChannel>("email:mailgun");
     }
 }

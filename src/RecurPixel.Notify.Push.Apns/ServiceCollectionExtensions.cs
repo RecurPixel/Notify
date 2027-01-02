@@ -36,4 +36,12 @@ public static class ServiceCollectionExtensions
             new NotifyOptions { Push = new PushOptions { Apns = options } });
         return services;
     }
+
+    /// <summary>
+    /// Alias for <see cref="AddRecurPixelApns"/> matching the <c>Add*Channel</c> naming convention.
+    /// </summary>
+    public static IServiceCollection AddApnsChannel(
+        this IServiceCollection services,
+        ApnsOptions options)
+        => services.AddRecurPixelApns(options);
 }

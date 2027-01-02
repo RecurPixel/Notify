@@ -17,13 +17,14 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to register into.</param>
     /// <param name="configure">
     /// Action to configure <see cref="InAppOptions"/>.
-    /// Call <c>OnDeliver</c> inside this action to register the delivery handler.
+    /// Call <c>UseHandler</c> inside this action to register the delivery handler.
     /// </param>
     /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
     public static IServiceCollection AddInAppChannel(
         this IServiceCollection services,
         Action<InAppOptions> configure)
     {
+        ArgumentNullException.ThrowIfNull(configure);
         var options = new InAppOptions();
         configure(options);
 

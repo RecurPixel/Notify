@@ -187,13 +187,31 @@ internal static class SsrfGuard
 
             // Check IPv4 addresses embedded inside IPv6 transition prefixes so
             // AllowPrivateNetworks = true cannot bypass cloud metadata blocking.
-            // 64:ff9b::/96 (NAT64 well-known)
-            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B &&
-                b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
-                b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 &&
-                IsCloudMetadataIPv4(b.Slice(12, 4)))
+            // 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local-use)
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B)
             {
-                return true;
+                if (b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+                    b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 &&
+                    IsCloudMetadataIPv4(b.Slice(12, 4)))
+                {
+                    return true;
+                }
+
+                // Local-use NAT64 (RFC 8215) embeds IPv4 in bytes 12..15
+                if (b[4] == 0x00 && b[5] == 0x01 && IsCloudMetadataIPv4(b.Slice(12, 4)))
+                    return true;
+            }
+
+            // 2001::/32 (Teredo: client IPv4 is bitwise-inverted in bytes 12..15; server IPv4 in bytes 4..7)
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00)
+            {
+                Span<byte> clientV4 = stackalloc byte[4];
+                clientV4[0] = (byte)~b[12];
+                clientV4[1] = (byte)~b[13];
+                clientV4[2] = (byte)~b[14];
+                clientV4[3] = (byte)~b[15];
+                if (IsCloudMetadataIPv4(clientV4) || IsCloudMetadataIPv4(b.Slice(4, 4)))
+                    return true;
             }
 
             // 2002::/16 (6to4 embeds IPv4 in bytes 2..5)
@@ -450,6 +468,11 @@ internal static class SsrfGuard
                 }
 
                 Exception? lastException = null;
+                var totalBudgetMs = 10_000;
+                var perAttemptBudgetMs = addresses.Length > 1
+                    ? Math.Max(1500, totalBudgetMs / addresses.Length)
+                    : totalBudgetMs;
+
                 for (var i = 0; i < addresses.Length; i++)
                 {
                     var ip = addresses[i];
@@ -458,9 +481,16 @@ internal static class SsrfGuard
                         NoDelay = true
                     };
 
+                    using var attemptCts = addresses.Length > 1
+                        ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                        : null;
+                    if (attemptCts is not null)
+                        attemptCts.CancelAfter(perAttemptBudgetMs);
+                    var connectCt = attemptCts?.Token ?? ct;
+
                     try
                     {
-                        await socket.ConnectAsync(ip, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        await socket.ConnectAsync(ip, context.DnsEndPoint.Port, connectCt).ConfigureAwait(false);
                         return new NetworkStream(socket, ownsSocket: true);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

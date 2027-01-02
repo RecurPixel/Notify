@@ -36,4 +36,12 @@ public static class ServiceCollectionExtensions
             new NotifyOptions { WhatsApp = new WhatsAppOptions { Twilio = options } });
         return services;
     }
+
+    /// <summary>
+    /// Adds the Twilio WhatsApp adapter. Alias for <see cref="AddRecurPixelWhatsAppTwilio"/>.
+    /// </summary>
+    public static IServiceCollection AddTwilioWhatsAppChannel(
+        this IServiceCollection services,
+        TwilioOptions options)
+        => services.AddRecurPixelWhatsAppTwilio(options);
 }

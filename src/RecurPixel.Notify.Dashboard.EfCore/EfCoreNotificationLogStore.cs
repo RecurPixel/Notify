@@ -49,16 +49,28 @@ public class EfCoreNotificationLogStore<TContext> : INotificationLogStore
             q = q.Where(l => l.Success == query.Success.Value);
 
         if (query.From.HasValue)
-            q = q.Where(l => l.SentAt >= query.From.Value);
+        {
+            var fromUtc = NormalizeUtc(query.From.Value);
+            q = q.Where(l => l.SentAt >= fromUtc);
+        }
 
         if (query.To.HasValue)
-            q = q.Where(l => l.SentAt <= query.To.Value);
+        {
+            var toUtc = NormalizeUtc(query.To.Value);
+            q = q.Where(l => l.SentAt <= toUtc);
+        }
 
         if (!string.IsNullOrEmpty(query.Recipient))
-            q = q.Where(l => l.Recipient.Contains(query.Recipient));
+        {
+            var recipientLower = query.Recipient.ToLowerInvariant();
+            q = q.Where(l => l.Recipient.ToLower().Contains(recipientLower));
+        }
 
         if (!string.IsNullOrEmpty(query.EventName))
-            q = q.Where(l => l.EventName == query.EventName);
+        {
+            var eventNameLower = query.EventName.ToLowerInvariant();
+            q = q.Where(l => l.EventName != null && l.EventName.ToLower() == eventNameLower);
+        }
 
         if (!string.IsNullOrEmpty(query.BulkBatchId))
             q = q.Where(l => l.BulkBatchId == query.BulkBatchId);
@@ -68,6 +80,7 @@ public class EfCoreNotificationLogStore<TContext> : INotificationLogStore
 
         return await q
             .OrderByDescending(l => l.SentAt)
+            .ThenByDescending(l => l.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(ct);
@@ -82,8 +95,14 @@ public class EfCoreNotificationLogStore<TContext> : INotificationLogStore
             .AsNoTracking()
             .Where(l => l.BulkBatchId == bulkBatchId)
             .OrderBy(l => l.SentAt)
+            .ThenBy(l => l.Id)
             .ToListAsync(ct);
     }
+
+    private static DateTime NormalizeUtc(DateTime value) =>
+        value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value.ToUniversalTime();
 
     /// <inheritdoc/>
     public async Task<NotificationLogStats> GetTodayStatsAsync(CancellationToken ct = default)

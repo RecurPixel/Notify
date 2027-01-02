@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -47,6 +48,13 @@ public sealed class LineChannel : NotificationChannelBase
 
         try
         {
+            var text = string.IsNullOrWhiteSpace(payload.Subject)
+                ? payload.Body ?? string.Empty
+                : $"{payload.Subject}\n\n{payload.Body}";
+
+            if (string.IsNullOrWhiteSpace(text))
+                return Fail(payload, "Message text cannot be empty.", FailureKind.InvalidPayload);
+
             var body = new LinePushRequest
             {
                 To = payload.To,
@@ -54,9 +62,7 @@ public sealed class LineChannel : NotificationChannelBase
                 {
                     new LineTextMessage
                     {
-                        Text = string.IsNullOrWhiteSpace(payload.Subject)
-                                   ? payload.Body
-                                   : $"{payload.Subject}\n\n{payload.Body}"
+                        Text = text
                     }
                 }
             };
@@ -67,16 +73,23 @@ public sealed class LineChannel : NotificationChannelBase
                 new AuthenticationHeaderValue("Bearer", _options.ChannelAccessToken);
             request.Content = JsonContent.Create(body, options: JsonOptions);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            var statusCode = (int)response.StatusCode;
 
             if (!response.IsSuccessStatusCode)
             {
+                var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct);
+                var redactedRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ChannelAccessToken);
                 _logger.LogDebug(
                     "LINE: send failed for user {UserId}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
+                    payload.To, statusCode, redactedRaw);
 
-                return Fail(payload, $"HTTP {(int)response.StatusCode}: {raw}");
+                return Fail(
+                    payload,
+                    $"HTTP {statusCode}: {redactedRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    statusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
             // LINE returns the request ID in the X-Line-Request-Id response header
@@ -96,8 +109,13 @@ public sealed class LineChannel : NotificationChannelBase
                 Provider = "line",
                 ProviderId = requestId,
                 Recipient = payload.To,
+                StatusCode = statusCode,
                 SentAt = DateTime.UtcNow
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -105,19 +123,30 @@ public sealed class LineChannel : NotificationChannelBase
                 "LINE: exception sending to user {UserId}",
                 payload.To);
 
-            return Fail(payload, ex.Message);
+            return Fail(
+                payload,
+                HttpDeliveryHelper.RedactSecret(ex.Message, _options.ChannelAccessToken),
+                HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    private NotifyResult Fail(NotificationPayload payload, string error) => new()
+    private NotifyResult Fail(
+        NotificationPayload payload,
+        string error,
+        FailureKind kind = FailureKind.Unknown,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "line",
         Recipient = payload.To,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
 

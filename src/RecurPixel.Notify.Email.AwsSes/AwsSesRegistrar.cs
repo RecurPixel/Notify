@@ -17,16 +17,23 @@ internal sealed class AwsSesRegistrar : IAdapterRegistrar
     public void Register(IServiceCollection services, NotifyOptions options)
     {
         var opts = options.Email!.AwsSes!;
-        services.AddSingleton(Options.Create(opts));
-
-        services.AddSingleton<IAmazonSimpleEmailServiceV2>(_ =>
+        services.Configure<AwsSesOptions>(o =>
         {
-            var credentials = new BasicAWSCredentials(opts.AccessKey, opts.SecretKey);
-            var region = Amazon.RegionEndpoint.GetBySystemName(opts.Region);
+            o.AccessKey = opts.AccessKey;
+            o.SecretKey = opts.SecretKey;
+            o.Region    = opts.Region;
+            o.FromEmail = opts.FromEmail;
+            o.FromName  = opts.FromName;
+        });
+
+        services.TryAddSingleton<IAmazonSimpleEmailServiceV2>(sp =>
+        {
+            var o = sp.GetRequiredService<IOptions<AwsSesOptions>>().Value;
+            var credentials = new BasicAWSCredentials(o.AccessKey, o.SecretKey);
+            var region = Amazon.RegionEndpoint.GetBySystemName(o.Region);
             return new AmazonSimpleEmailServiceV2Client(credentials, region);
         });
 
-        services.AddSingleton<AwsSesChannel>();
         services.TryAddKeyedSingleton<INotificationChannel, AwsSesChannel>("email:awsses");
     }
 }

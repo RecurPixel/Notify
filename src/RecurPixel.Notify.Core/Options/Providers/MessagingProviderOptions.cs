@@ -5,6 +5,8 @@ public class MetaCloudOptions
 {
     public string AccessToken { get; set; } = string.Empty;
     public string PhoneNumberId { get; set; } = string.Empty;
+    /// <summary>Meta Graph API version (e.g. "v25.0"). Default: "v25.0".</summary>
+    public string ApiVersion { get; set; } = "v25.0";
 }
 
 /// <summary>Slack credentials. WebhookUrl for simple posting, BotToken for Bot API.</summary>
@@ -321,4 +323,8 @@ public class PushoverOptions
 public class FacebookOptions
 {
     public string PageAccessToken { get; set; } = string.Empty;
+    /// <summary>Meta Graph API version (e.g. "v25.0"). Default: "v25.0".</summary>
+    public string ApiVersion { get; set; } = "v25.0";
+    /// <summary>Messenger Send API messaging_type ("UPDATE", "RESPONSE", or "MESSAGE_TAG"). Default: "UPDATE".</summary>
+    public string MessagingType { get; set; } = "UPDATE";
 }

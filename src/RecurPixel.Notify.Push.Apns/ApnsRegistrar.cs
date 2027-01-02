@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -20,9 +21,11 @@ internal sealed class ApnsRegistrar : IAdapterRegistrar
             o.TeamId     = opts.TeamId;
             o.BundleId   = opts.BundleId;
             o.PrivateKey = opts.PrivateKey;
+            o.UseSandbox = opts.UseSandbox;
         });
         services.AddHttpClient("push:apns", http =>
-            http.Timeout = TimeSpan.FromSeconds(30));
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
         services.TryAddKeyedSingleton<INotificationChannel, ApnsChannel>("push:apns");
     }
 }

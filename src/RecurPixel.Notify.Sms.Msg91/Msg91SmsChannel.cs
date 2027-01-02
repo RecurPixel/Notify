@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -22,9 +23,7 @@ public sealed class Msg91SmsChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="Msg91SmsChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="Msg91SmsChannel"/>.</summary>
     public Msg91SmsChannel(
         IOptions<Msg91SmsOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -62,71 +61,71 @@ public sealed class Msg91SmsChannel : NotificationChannelBase
             var http = _httpClientFactory.CreateClient("sms:msg91");
             using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
             request.Headers.Add("authkey", _options.AuthKey);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw      = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "MSG91 SMS: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.AuthKey);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<Msg91SmsResponse>(raw, JsonOptions);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<Msg91SmsResponse>(raw, NotifyJsonOptions.SnakeCase);
 
             if (result?.Type != "success")
             {
-                var error = $"MSG91 error: {result?.Message}";
-                _logger.LogDebug("MSG91 SMS: API error for {To}. {Error}", payload.To, error);
-                return Fail(payload.To, error);
+                var error = HttpDeliveryHelper.RedactSecret($"MSG91 error: {result?.Message}", _options.AuthKey);
+                return Fail(payload.To, error, FailureKind.InvalidPayload, (int)response.StatusCode);
             }
-
-            _logger.LogDebug(
-                "MSG91 SMS: sent to {To}. RequestId {RequestId}",
-                payload.To, result.Message);
 
             return new NotifyResult
             {
-                Success     = true,
-                Channel     = ChannelName,
-                Provider    = "msg91",
-                ProviderId  = result.Message,
-                Recipient   = payload.To,
-                SentAt      = DateTime.UtcNow
+                Success = true,
+                Channel = ChannelName,
+                Provider = "msg91",
+                ProviderId = result.Message,
+                StatusCode = (int)response.StatusCode,
+                Recipient = payload.To,
+                SentAt = DateTime.UtcNow
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "MSG91 SMS: exception sending to {To}", payload.To);
-            return Fail(payload.To, ex.Message);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.AuthKey), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
-        Success   = false,
-        Channel   = ChannelName,
-        Provider  = "msg91",
+        Success = false,
+        Channel = ChannelName,
+        Provider = "msg91",
         Recipient = to,
-        Error     = error,
-        SentAt    = DateTime.UtcNow
-    };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy        = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition      = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
+        Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
+        SentAt = DateTime.UtcNow
     };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class Msg91SmsRequest
 {

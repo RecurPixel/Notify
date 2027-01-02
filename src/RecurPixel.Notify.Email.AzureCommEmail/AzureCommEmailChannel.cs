@@ -1,7 +1,9 @@
+using Azure;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
 using RecurPixel.Notify.Email.AzureCommEmail;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -18,9 +20,7 @@ public sealed class AzureCommEmailChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "email";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="AzureCommEmailChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="AzureCommEmailChannel"/>.</summary>
     public AzureCommEmailChannel(
         IOptions<AzureCommEmailOptions> options,
         IAzureCommEmailClient client,
@@ -36,17 +36,13 @@ public sealed class AzureCommEmailChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "AzureCommEmail: sending email to {To}",
-            payload.To);
+        _logger.LogDebug("AzureCommEmail: sending email to {To}", payload.To);
 
         try
         {
-            var from = string.IsNullOrWhiteSpace(_options.FromName)
-                ? _options.FromEmail
-                : $"{_options.FromName} <{_options.FromEmail}>";
-
-            var isHtml = IsHtml(payload.Body);
+            // ACS Email requires a bare sender address; display names are configured in Azure Portal.
+            var from = _options.FromEmail.Trim();
+            var isHtml = EmailContentHelper.IsHtml(payload);
 
             var messageId = await _client.SendAsync(
                 senderAddress: from,
@@ -54,11 +50,7 @@ public sealed class AzureCommEmailChannel : NotificationChannelBase
                 subject: payload.Subject ?? string.Empty,
                 html: isHtml ? payload.Body : null,
                 plainText: isHtml ? null : payload.Body,
-                ct: ct);
-
-            _logger.LogDebug(
-                "AzureCommEmail: email sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+                ct: ct).ConfigureAwait(false);
 
             return new NotifyResult
             {
@@ -70,28 +62,33 @@ public sealed class AzureCommEmailChannel : NotificationChannelBase
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RequestFailedException ex)
+        {
+            var accessKey = HttpDeliveryHelper.RedactConnectionStringKey(_options.ConnectionString);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ConnectionString, accessKey);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyStatusCode(ex.Status), ex.Status);
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "AzureCommEmail: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var accessKey = HttpDeliveryHelper.RedactConnectionStringKey(_options.ConnectionString);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ConnectionString, accessKey);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private static bool IsHtml(string? body) =>
-        body is not null && body.TrimStart().StartsWith("<");
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(string to, string error, FailureKind kind, int? statusCode = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "azurecommemail",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
         SentAt = DateTime.UtcNow
     };
 }

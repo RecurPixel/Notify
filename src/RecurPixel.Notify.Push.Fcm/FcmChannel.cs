@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 using RecurPixel.Notify.Push.Fcm;
 
 namespace RecurPixel.Notify.Channels;
@@ -8,7 +9,7 @@ namespace RecurPixel.Notify.Channels;
 /// <summary>
 /// Push notification channel adapter for Firebase Cloud Messaging (FCM).
 /// Single send uses the FCM messages API.
-/// Bulk send uses FCM multicast — up to 500 tokens per call.
+/// Bulk send uses FCM batch send (up to 500 messages per call) preserving per-recipient content.
 /// </summary>
 public sealed class FcmChannel : NotificationChannelBase
 {
@@ -19,9 +20,6 @@ public sealed class FcmChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "push";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="FcmChannel"/>.
-    /// </summary>
     internal FcmChannel(
         IOptions<FcmOptions> options,
         IFcmMessagingClient client,
@@ -42,11 +40,7 @@ public sealed class FcmChannel : NotificationChannelBase
         try
         {
             var messageId = await _client.SendAsync(
-                payload.To, payload.Subject, payload.Body, ct);
-
-            _logger.LogDebug(
-                "FCM: single send succeeded to {Recipient} messageId={MessageId}",
-                payload.To, messageId);
+                payload.To, payload.Subject, payload.Body, ct).ConfigureAwait(false);
 
             return new NotifyResult
             {
@@ -58,8 +52,13 @@ public sealed class FcmChannel : NotificationChannelBase
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
+            var error = HttpDeliveryHelper.RedactSecret(ex.Message, _options.ServiceAccountJson);
             _logger.LogDebug(ex, "FCM: single send failed for {Recipient}", payload.To);
 
             return new NotifyResult
@@ -68,45 +67,45 @@ public sealed class FcmChannel : NotificationChannelBase
                 Channel = ChannelName,
                 Provider = "fcm",
                 Recipient = payload.To,
-                Error = ex.Message,
+                Error = error,
+                FailureKind = FirebaseMessagingClient.ClassifyException(ex, ct),
                 SentAt = DateTime.UtcNow
             };
         }
     }
 
     /// <summary>
-    /// Sends push notifications to multiple device tokens using FCM multicast.
-    /// Automatically chunks payloads into batches of up to 500 (FCM limit).
-    /// Sets <see cref="BulkNotifyResult.UsedNativeBatch"/> to <c>true</c>.
+    /// Sends push notifications to multiple device tokens in batches of up to 500 (FCM limit).
+    /// Uses multicast when all items in a chunk share identical subject/body, and per-message
+    /// <c>SendEachAsync</c> when items differ so per-recipient content never leaks across devices.
     /// </summary>
     public override async Task<BulkNotifyResult> SendBulkAsync(
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "FCM: attempting multicast for {Count} recipients", payloads.Count);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
 
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(500);
-
-        foreach (var chunk in chunks)
+        var allResults = new List<NotifyResult>(payloads.Count);
+        foreach (var chunk in payloads.Chunk(500))
         {
+            if (ct.IsCancellationRequested)
+                throw new OperationCanceledException(ct);
+
             try
             {
-                var tokens = chunk.Select(p => p.To).ToList();
-                var responses = await _client.SendMulticastAsync(
-                    tokens, chunk[0].Subject, chunk[0].Body, ct);
+                var first = chunk[0];
+                var uniform = chunk.All(p =>
+                    string.Equals(p.Subject, first.Subject, StringComparison.Ordinal) &&
+                    string.Equals(p.Body, first.Body, StringComparison.Ordinal));
 
-                _logger.LogDebug(
-                    "FCM: multicast chunk of {Count} complete succeeded={Succeeded} failed={Failed}",
-                    chunk.Length,
-                    responses.Count(r => r.IsSuccess),
-                    responses.Count(r => !r.IsSuccess));
+                IReadOnlyList<FcmSendResponse> responses = uniform
+                    ? await _client.SendMulticastAsync(chunk.Select(p => p.To).ToList(), first.Subject, first.Body, ct).ConfigureAwait(false)
+                    : await _client.SendEachAsync(chunk, ct).ConfigureAwait(false);
 
                 for (var i = 0; i < chunk.Length; i++)
                 {
-                    var r = responses[i];
-                    allResults.Add(r.IsSuccess
+                    var r = i < responses.Count ? responses[i] : null;
+                    allResults.Add(r is { IsSuccess: true }
                         ? new NotifyResult
                         {
                             Success = true,
@@ -122,26 +121,33 @@ public sealed class FcmChannel : NotificationChannelBase
                             Channel = ChannelName,
                             Provider = "fcm",
                             Recipient = chunk[i].To,
-                            Error = r.Error,
+                            Error = r?.Error ?? "Missing FCM batch response entry.",
+                            FailureKind = r?.FailureKind ?? FailureKind.Unknown,
                             SentAt = DateTime.UtcNow
                         });
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex,
-                    "FCM: multicast chunk of {Count} threw", chunk.Length);
-
+                var error = HttpDeliveryHelper.RedactSecret(ex.Message, _options.ServiceAccountJson);
+                var kind = FirebaseMessagingClient.ClassifyException(ex, ct);
                 foreach (var p in chunk)
+                {
                     allResults.Add(new NotifyResult
                     {
                         Success = false,
                         Channel = ChannelName,
                         Provider = "fcm",
                         Recipient = p.To,
-                        Error = ex.Message,
+                        Error = error,
+                        FailureKind = kind,
                         SentAt = DateTime.UtcNow
                     });
+                }
             }
         }
 

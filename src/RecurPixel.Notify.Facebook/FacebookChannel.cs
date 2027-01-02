@@ -1,9 +1,11 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -20,9 +22,7 @@ public sealed class FacebookChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "facebook";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="FacebookChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="FacebookChannel"/>.</summary>
     public FacebookChannel(
         IOptions<FacebookOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -38,89 +38,110 @@ public sealed class FacebookChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Facebook: sending message to PSID {Psid}",
-            payload.To);
+        _logger.LogDebug("Facebook: sending message to PSID {Psid}", payload.To);
+
+        var text = string.IsNullOrWhiteSpace(payload.Subject)
+            ? payload.Body
+            : $"{payload.Subject}\n\n{payload.Body}";
+
+        if (string.IsNullOrWhiteSpace(text))
+            return Fail(payload, "Message body is required.", FailureKind.InvalidPayload);
+
+        var messagingType = !string.IsNullOrWhiteSpace(_options.MessagingType)
+            ? _options.MessagingType
+            : "UPDATE";
+        if (payload.Metadata is not null &&
+            payload.Metadata.TryGetValue("messaging_type", out var mt) &&
+            mt is string mtStr &&
+            !string.IsNullOrWhiteSpace(mtStr))
+        {
+            messagingType = mtStr;
+        }
+
+        var apiVersion = string.IsNullOrWhiteSpace(_options.ApiVersion)
+            ? "v25.0"
+            : _options.ApiVersion.Trim();
 
         try
         {
-            var url = $"https://graph.facebook.com/v19.0/me/messages?access_token={_options.PageAccessToken}";
+            var url = $"https://graph.facebook.com/{Uri.EscapeDataString(apiVersion)}/me/messages";
 
             var body = new FacebookSendRequest
             {
+                MessagingType = messagingType,
                 Recipient = new FacebookRecipient { Id = payload.To },
-                Message = new FacebookMessage
-                {
-                    Text = string.IsNullOrWhiteSpace(payload.Subject)
-                               ? payload.Body
-                               : $"{payload.Subject}\n\n{payload.Body}"
-                }
+                Message = new FacebookMessage { Text = text }
             };
 
             var http = _httpClientFactory.CreateClient("facebook:default");
-            var response = await http.PostAsJsonAsync(url, body, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.PageAccessToken);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
+
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Facebook: send failed for PSID {Psid}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.PageAccessToken);
+                return Fail(
+                    payload,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<FacebookSendResponse>(raw, JsonOptions);
-            var messageId = result?.MessageId;
-
-            _logger.LogDebug(
-                "Facebook: message sent to PSID {Psid}. MessageId {MessageId}",
-                payload.To, messageId);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<FacebookSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "facebook",
-                ProviderId = messageId,
+                ProviderId = result?.MessageId,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Facebook: exception sending to PSID {Psid}",
-                payload.To);
-
-            return Fail(payload, ex.Message);
+            var safeError = HttpDeliveryHelper.RedactSecret(ex.Message, _options.PageAccessToken);
+            return Fail(payload, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(NotificationPayload payload, string error) => new()
+    private NotifyResult Fail(
+        NotificationPayload payload,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "facebook",
         Recipient = payload.To,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
-    };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
     };
 }
 
-// ── internal request / response shapes ──────────────────────────────────────
-
 internal sealed class FacebookSendRequest
 {
+    [JsonPropertyName("messaging_type")]
+    public string MessagingType { get; set; } = "UPDATE";
+
     [JsonPropertyName("recipient")]
     public FacebookRecipient Recipient { get; set; } = new();
 

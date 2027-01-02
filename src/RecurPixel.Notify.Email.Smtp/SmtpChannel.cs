@@ -3,6 +3,7 @@ using System.Net.Mail;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -18,9 +19,7 @@ public sealed class SmtpChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "email";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="SmtpChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="SmtpChannel"/>.</summary>
     public SmtpChannel(
         IOptions<SmtpOptions> options,
         ILogger<SmtpChannel> logger)
@@ -34,28 +33,37 @@ public sealed class SmtpChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         _logger.LogDebug("Smtp: attempting send to {Recipient}", payload.To);
 
         try
         {
-            using var client = new System.Net.Mail.SmtpClient(_options.Host, _options.Port)
+            if (EmailContentHelper.ContainsHeaderInjectionChar(payload.To))
+                return Fail(payload.To, "Recipient address contains invalid control characters.", FailureKind.InvalidPayload);
+
+            var timeoutMs = _options.TimeoutSeconds > 0 ? _options.TimeoutSeconds * 1000 : 30_000;
+            using var client = new SmtpClient(_options.Host, _options.Port)
             {
-                Credentials = new NetworkCredential(_options.Username, _options.Password),
-                EnableSsl = _options.UseSsl
+                EnableSsl = _options.UseSsl,
+                Timeout = timeoutMs
             };
 
-            var from = new MailAddress(_options.FromEmail, _options.FromName);
+            if (!string.IsNullOrWhiteSpace(_options.Username))
+                client.Credentials = new NetworkCredential(_options.Username, _options.Password);
+
+            var from = string.IsNullOrWhiteSpace(_options.FromName)
+                ? new MailAddress(_options.FromEmail)
+                : new MailAddress(_options.FromEmail, _options.FromName);
             var to = new MailAddress(payload.To);
-            var message = new MailMessage(from, to)
+
+            using var message = new MailMessage(from, to)
             {
                 Subject = payload.Subject,
                 Body = payload.Body,
-                IsBodyHtml = true
+                IsBodyHtml = EmailContentHelper.IsHtml(payload)
             };
 
-            await client.SendMailAsync(message, ct);
-
-            _logger.LogDebug("Smtp: send succeeded to {Recipient}", payload.To);
+            await client.SendMailAsync(message, ct).ConfigureAwait(false);
 
             return new NotifyResult
             {
@@ -66,22 +74,51 @@ public sealed class SmtpChannel : NotificationChannelBase
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (FormatException ex)
+        {
+            _logger.LogDebug(ex, "Smtp: send failed for {Recipient}", payload.To);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.Password), FailureKind.InvalidPayload);
+        }
+        catch (SmtpException ex)
+        {
+            _logger.LogDebug(ex, "Smtp: send failed for {Recipient}", payload.To);
+            var kind = ClassifySmtpStatus(ex.StatusCode);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.Password), kind, (int)ex.StatusCode);
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Smtp: send failed for {Recipient}", payload.To);
-
-            return new NotifyResult
-            {
-                Success = false,
-                Channel = ChannelName,
-                Provider = "smtp",
-                Recipient = payload.To,
-                Error = ex.Message,
-                SentAt = DateTime.UtcNow
-            };
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.Password), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // No SendBulkAsync override — SMTP is a single-send protocol.
-    // The base class loop handles bulk automatically.
+    private static FailureKind ClassifySmtpStatus(SmtpStatusCode code) =>
+        code switch
+        {
+            SmtpStatusCode.MailboxBusy or SmtpStatusCode.InsufficientStorage or
+            SmtpStatusCode.LocalErrorInProcessing or SmtpStatusCode.ServiceNotAvailable or
+            SmtpStatusCode.ServiceClosingTransmissionChannel or SmtpStatusCode.TransactionFailed => FailureKind.Transient,
+            SmtpStatusCode.ExceededStorageAllocation or SmtpStatusCode.BadCommandSequence or
+            SmtpStatusCode.SyntaxError or SmtpStatusCode.CommandParameterNotImplemented => FailureKind.InvalidPayload,
+            SmtpStatusCode.MailboxUnavailable or SmtpStatusCode.MailboxNameNotAllowed or
+            SmtpStatusCode.UserNotLocalWillForward or SmtpStatusCode.UserNotLocalTryAlternatePath or
+            SmtpStatusCode.MustIssueStartTlsFirst or SmtpStatusCode.ClientNotPermitted => FailureKind.Terminal,
+            _ => FailureKind.Transient
+        };
+
+    private NotifyResult Fail(string to, string error, FailureKind kind, int? statusCode = null) => new()
+    {
+        Success = false,
+        Channel = ChannelName,
+        Provider = "smtp",
+        Recipient = to,
+        Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        SentAt = DateTime.UtcNow
+    };
 }

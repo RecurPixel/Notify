@@ -26,25 +26,44 @@ public abstract class NotificationChannelBase : INotificationChannel
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        using var semaphore = new SemaphoreSlim(BulkConcurrencyLimit);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
 
-        var tasks = payloads.Select(async payload =>
+        if (payloads.Count == 0)
         {
-            await semaphore.WaitAsync(ct);
-            try
+            return new BulkNotifyResult
             {
-                var result = await SendAsync(payload, ct);
-                if (result.Recipient is null)
-                    result.Recipient = payload.To;
-                return result;
-            }
-            finally
-            {
-                semaphore.Release();
-            }
-        });
+                Results = Array.Empty<NotifyResult>(),
+                Channel = ChannelName,
+                UsedNativeBatch = false
+            };
+        }
 
-        var results = await Task.WhenAll(tasks);
+        var results = new NotifyResult[payloads.Count];
+        var workerCount = Math.Max(1, Math.Min(BulkConcurrencyLimit, payloads.Count));
+        var nextIndex = -1;
+
+        var workers = new Task[workerCount];
+        for (var w = 0; w < workerCount; w++)
+        {
+            workers[w] = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var index = Interlocked.Increment(ref nextIndex);
+                    if (index >= payloads.Count)
+                        break;
+
+                    var payload = payloads[index];
+                    var result = await SendAsync(payload, ct).ConfigureAwait(false);
+                    if (result.Recipient is null)
+                        result.Recipient = payload.To;
+                    results[index] = result;
+                }
+            }, ct);
+        }
+
+        await Task.WhenAll(workers).ConfigureAwait(false);
 
         return new BulkNotifyResult
         {

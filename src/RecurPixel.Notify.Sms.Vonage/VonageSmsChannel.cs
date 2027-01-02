@@ -4,12 +4,13 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// Notification channel adapter for Vonage SMS delivery.
-/// Supports native bulk sending via the Vonage SMS API.
+/// Bulk sending is handled by <see cref="NotificationChannelBase.SendBulkAsync"/>.
 /// </summary>
 public sealed class VonageSmsChannel : NotificationChannelBase
 {
@@ -22,9 +23,7 @@ public sealed class VonageSmsChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="VonageSmsChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="VonageSmsChannel"/>.</summary>
     public VonageSmsChannel(
         IOptions<VonageOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -40,9 +39,7 @@ public sealed class VonageSmsChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Vonage: sending SMS to {To}",
-            payload.To);
+        _logger.LogDebug("Vonage: sending SMS to {To}", payload.To);
 
         try
         {
@@ -56,35 +53,38 @@ public sealed class VonageSmsChannel : NotificationChannelBase
             };
 
             var http = _httpClientFactory.CreateClient("sms:vonage");
-            var response = await http.PostAsJsonAsync(SendEndpoint, body, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint)
+            {
+                Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase)
+            };
+
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Vonage: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecrets(raw, _options.ApiKey, _options.ApiSecret);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<VonageSendResponse>(raw, JsonOptions);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<VonageSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
-            // Vonage returns per-message status in the messages array
             var first = result?.Messages?.FirstOrDefault();
             if (first is null || first.Status != "0")
             {
-                var error = $"Vonage status {first?.Status}: {first?.ErrorText}";
-                _logger.LogDebug(
-                    "Vonage: API error for {To}. {Error}",
-                    payload.To, error);
-
-                return Fail(payload.To, error);
+                var error = HttpDeliveryHelper.RedactSecrets(
+                    $"Vonage status {first?.Status}: {first?.ErrorText}",
+                    _options.ApiKey,
+                    _options.ApiSecret);
+                return Fail(payload.To, error, ClassifyVonageStatus(first?.Status), (int)response.StatusCode);
             }
-
-            _logger.LogDebug(
-                "Vonage: SMS sent to {To}. MessageId {MessageId}",
-                payload.To, first.MessageId);
 
             return new NotifyResult
             {
@@ -92,80 +92,50 @@ public sealed class VonageSmsChannel : NotificationChannelBase
                 Channel = ChannelName,
                 Provider = "vonage",
                 ProviderId = first.MessageId,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Vonage: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ApiKey, _options.ApiSecret);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Loops single sends with a concurrency cap — Vonage SMS API is
-    /// per-recipient but parallelises well within rate limits.
-    /// </remarks>
-    public override async Task<BulkNotifyResult> SendBulkAsync(
-        IReadOnlyList<NotificationPayload> payloads,
-        CancellationToken ct = default)
-    {
-        _logger.LogDebug(
-            "Vonage: bulk send to {Count} recipients",
-            payloads.Count);
-
-        var semaphore = new SemaphoreSlim(BulkConcurrencyLimit);
-        var tasks = payloads.Select(async payload =>
+    private static FailureKind ClassifyVonageStatus(string? status) =>
+        status switch
         {
-            await semaphore.WaitAsync(ct);
-            try
-            {
-                var result = await SendAsync(payload, ct);
-                result.Recipient = payload.To;
-                return result;
-            }
-            finally
-            {
-                semaphore.Release();
-            }
-        });
-
-        var results = await Task.WhenAll(tasks);
-
-        return new BulkNotifyResult
-        {
-            Results = results,
-            Channel = ChannelName,
-            UsedNativeBatch = false
+            "1" => FailureKind.RateLimited,
+            "5" or "13" => FailureKind.Transient,
+            "2" or "3" or "6" or "15" or "16" or "29" => FailureKind.InvalidPayload,
+            "4" or "7" or "8" or "9" or "11" => FailureKind.Terminal,
+            _ => FailureKind.Unknown
         };
-    }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "vonage",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class VonageSendRequest
 {

@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -22,9 +23,7 @@ public sealed class PlivoChannel : NotificationChannelBase
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="PlivoChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="PlivoChannel"/>.</summary>
     public PlivoChannel(
         IOptions<PlivoOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -40,13 +39,18 @@ public sealed class PlivoChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Plivo: sending SMS to {To}",
-            payload.To);
+        _logger.LogDebug("Plivo: sending SMS to {To}", payload.To);
 
         try
         {
-            var url = $"https://api.plivo.com/v1/Account/{_options.AuthId}/Message/";
+            if (string.IsNullOrWhiteSpace(_options.AuthId) ||
+                _options.AuthId.IndexOfAny(['/', '\\', '?', '#', ' ']) >= 0 ||
+                _options.AuthId.Contains("..", StringComparison.Ordinal))
+            {
+                return Fail(payload.To, "PlivoOptions.AuthId contains invalid characters.", FailureKind.InvalidPayload);
+            }
+
+            var url = $"https://api.plivo.com/v1/Account/{Uri.EscapeDataString(_options.AuthId)}/Message/";
 
             var body = new PlivoSendRequest
             {
@@ -57,74 +61,69 @@ public sealed class PlivoChannel : NotificationChannelBase
 
             var http = _httpClientFactory.CreateClient("sms:plivo");
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
-
             var credentials = Convert.ToBase64String(
                 Encoding.ASCII.GetBytes($"{_options.AuthId}:{_options.AuthToken}"));
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Basic", credentials);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-            request.Content = JsonContent.Create(body, options: JsonOptions);
-
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Plivo: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecrets(raw, _options.AuthId, _options.AuthToken);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<PlivoSendResponse>(raw, JsonOptions);
-            var messageId = result?.MessageUuid?.FirstOrDefault();
-
-            _logger.LogDebug(
-                "Plivo: SMS sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<PlivoSendResponse>(raw, NotifyJsonOptions.SnakeCase);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "plivo",
-                ProviderId = messageId,
+                ProviderId = result?.MessageUuid?.FirstOrDefault(),
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Plivo: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.AuthId, _options.AuthToken);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "plivo",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class PlivoSendRequest
 {

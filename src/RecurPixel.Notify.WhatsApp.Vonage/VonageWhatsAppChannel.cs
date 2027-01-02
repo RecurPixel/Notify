@@ -6,13 +6,13 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
-/// Notification channel adapter for Vonage WhatsApp Business messaging.
-/// Uses the Vonage Messages API to deliver WhatsApp messages.
-/// Bulk is handled by the base class loop — Meta policy restricts bulk WhatsApp.
+/// Notification channel adapter for Vonage WhatsApp Business messaging (Messages API v1).
+/// Bulk is handled by the base class loop.
 /// </summary>
 public sealed class VonageWhatsAppChannel : NotificationChannelBase
 {
@@ -20,14 +20,13 @@ public sealed class VonageWhatsAppChannel : NotificationChannelBase
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<VonageWhatsAppChannel> _logger;
 
-    private const string SendEndpoint = "https://messages-sandbox.nexmo.com/v1/messages";
+    private const string ProductionEndpoint = "https://api.nexmo.com/v1/messages";
+    private const string SandboxEndpoint = "https://messages-sandbox.nexmo.com/v1/messages";
 
     /// <inheritdoc />
     public override string ChannelName => "whatsapp";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="VonageWhatsAppChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="VonageWhatsAppChannel"/>.</summary>
     public VonageWhatsAppChannel(
         IOptions<VonageWhatsAppOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -43,23 +42,27 @@ public sealed class VonageWhatsAppChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Vonage WhatsApp: sending message to {To}",
-            payload.To);
+        _logger.LogDebug("Vonage WhatsApp: sending message to {To}", payload.To);
 
         try
         {
+            var endpoint = !string.IsNullOrWhiteSpace(_options.BaseUrl)
+                ? _options.BaseUrl!
+                : _options.UseSandbox ? SandboxEndpoint : ProductionEndpoint;
+
+            var text = string.IsNullOrWhiteSpace(payload.Subject)
+                ? payload.Body ?? string.Empty
+                : $"{payload.Subject}\n\n{payload.Body}";
+
+            if (string.IsNullOrWhiteSpace(text))
+                return Fail(payload.To, "Message body is required.", FailureKind.InvalidPayload);
+
             var body = new VonageWhatsAppRequest
             {
-                From = new VonageEndpoint { Type = "whatsapp", Number = _options.FromNumber },
-                To = new VonageEndpoint { Type = "whatsapp", Number = payload.To },
+                From = _options.FromNumber,
+                To = payload.To,
                 MessageType = "text",
-                Text = new VonageTextContent
-                {
-                    Body = string.IsNullOrWhiteSpace(payload.Subject)
-                               ? payload.Body ?? string.Empty
-                               : $"{payload.Subject}\n\n{payload.Body}"
-                },
+                Text = text,
                 Channel = "whatsapp"
             };
 
@@ -67,103 +70,85 @@ public sealed class VonageWhatsAppChannel : NotificationChannelBase
                 Encoding.ASCII.GetBytes($"{_options.ApiKey}:{_options.ApiSecret}"));
 
             var http = _httpClientFactory.CreateClient("whatsapp:vonage");
-            using var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Basic", credentials);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.SnakeCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Vonage WhatsApp: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecrets(raw, _options.ApiKey, _options.ApiSecret);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<VonageWhatsAppResponse>(raw, JsonOptions);
-            var messageId = result?.MessageUuid;
-
-            _logger.LogDebug(
-                "Vonage WhatsApp: message sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<VonageWhatsAppResponse>(raw, NotifyJsonOptions.SnakeCase);
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "vonage",
-                ProviderId = messageId,
+                ProviderId = result?.MessageUuid,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Vonage WhatsApp: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.ApiKey, _options.ApiSecret);
+            return Fail(payload.To, safeError, HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "vonage",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class VonageWhatsAppRequest
 {
     [JsonPropertyName("from")]
-    public VonageEndpoint From { get; set; } = new();
+    public string From { get; set; } = string.Empty;
 
     [JsonPropertyName("to")]
-    public VonageEndpoint To { get; set; } = new();
+    public string To { get; set; } = string.Empty;
 
     [JsonPropertyName("message_type")]
     public string MessageType { get; set; } = "text";
 
     [JsonPropertyName("text")]
-    public VonageTextContent? Text { get; set; }
+    public string Text { get; set; } = string.Empty;
 
     [JsonPropertyName("channel")]
     public string Channel { get; set; } = "whatsapp";
-}
-
-internal sealed class VonageEndpoint
-{
-    [JsonPropertyName("type")]
-    public string Type { get; set; } = string.Empty;
-
-    [JsonPropertyName("number")]
-    public string Number { get; set; } = string.Empty;
-}
-
-internal sealed class VonageTextContent
-{
-    [JsonPropertyName("body")]
-    public string Body { get; set; } = string.Empty;
 }
 
 internal sealed class VonageWhatsAppResponse

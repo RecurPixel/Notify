@@ -75,8 +75,18 @@ public class NotificationLog
         BulkBatchId   = Truncate(result.BulkBatchId, 50),
         UsedFallback  = result.UsedFallback,
         NamedProvider = Truncate(result.NamedProvider, 100),
-        SentAt        = result.SentAt == default ? DateTime.UtcNow : result.SentAt,
+        SentAt        = NormalizeUtc(result.SentAt),
     };
+
+    private static DateTime NormalizeUtc(DateTime value)
+    {
+        if (value == default)
+            return DateTime.UtcNow;
+
+        return value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value.ToUniversalTime();
+    }
 
     private static string? Truncate(string? value, int maxLength)
     {

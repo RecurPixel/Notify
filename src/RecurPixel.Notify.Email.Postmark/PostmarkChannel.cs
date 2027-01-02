@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -19,13 +20,12 @@ public sealed class PostmarkChannel : NotificationChannelBase
 
     private const string SingleEndpoint = "https://api.postmarkapp.com/email";
     private const string BatchEndpoint = "https://api.postmarkapp.com/email/batch";
+    private const int MaxBatchResponseBytes = 512 * 1024;
 
     /// <inheritdoc />
     public override string ChannelName => "email";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="PostmarkChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="PostmarkChannel"/>.</summary>
     public PostmarkChannel(
         IOptions<PostmarkOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -41,9 +41,7 @@ public sealed class PostmarkChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Postmark: sending email to {To}",
-            payload.To);
+        _logger.LogDebug("Postmark: sending email to {To}", payload.To);
 
         try
         {
@@ -52,122 +50,137 @@ public sealed class PostmarkChannel : NotificationChannelBase
             var http = _httpClientFactory.CreateClient("email:postmark");
             using var request = new HttpRequestMessage(HttpMethod.Post, SingleEndpoint);
             AddHeaders(request);
-            request.Content = JsonContent.Create(body, options: JsonOptions);
+            request.Content = JsonContent.Create(body, options: NotifyJsonOptions.CamelCase);
 
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Postmark: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ApiKey);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<PostmarkSendResponse>(raw, JsonOptions);
-            var messageId = result?.MessageId;
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<PostmarkSendResponse>(raw, NotifyJsonOptions.CamelCase);
 
-            _logger.LogDebug(
-                "Postmark: email sent to {To}. MessageId {MessageId}",
-                payload.To, messageId);
+            if (result is not null && result.ErrorCode != 0)
+            {
+                return Fail(
+                    payload.To,
+                    $"Postmark error {result.ErrorCode}: {HttpDeliveryHelper.RedactSecret(result.Message ?? string.Empty, _options.ApiKey)}",
+                    ClassifyPostmarkError(result.ErrorCode),
+                    (int)response.StatusCode);
+            }
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "postmark",
-                ProviderId = messageId,
+                ProviderId = result?.MessageId,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Postmark: exception sending to {To}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Uses Postmark's batch messages endpoint — up to 500 messages per call.
-    /// Payloads are chunked automatically into batches of 500.
-    /// </remarks>
     public override async Task<BulkNotifyResult> SendBulkAsync(
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Postmark: bulk send to {Count} recipients",
-            payloads.Count);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
 
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(500);
-
-        foreach (var chunk in chunks)
+        var allResults = new List<NotifyResult>(payloads.Count);
+        foreach (var chunk in payloads.Chunk(500))
         {
-            var chunkList = chunk.ToList();
+            ct.ThrowIfCancellationRequested();
 
             try
             {
-                var messages = chunkList.Select(BuildMessage).ToList();
+                var messages = chunk.Select(BuildMessage).ToList();
 
                 var http = _httpClientFactory.CreateClient("email:postmark");
                 using var request = new HttpRequestMessage(HttpMethod.Post, BatchEndpoint);
                 AddHeaders(request);
-                request.Content = JsonContent.Create(messages, options: JsonOptions);
+                request.Content = JsonContent.Create(messages, options: NotifyJsonOptions.CamelCase);
 
-                var response = await http.SendAsync(request, ct);
-                var raw = await response.Content.ReadAsStringAsync(ct);
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, MaxBatchResponseBytes, ct: ct).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug(
-                        "Postmark: bulk chunk failed. Status {Status}. Body {Body}",
-                        (int)response.StatusCode, raw);
+                    var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.ApiKey);
+                    var kind = HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode);
+                    var retryAfter = HttpDeliveryHelper.ExtractRetryAfter(response);
+                    var error = $"HTTP {(int)response.StatusCode}: {safeRaw}";
 
-                    allResults.AddRange(chunkList.Select(p =>
-                        Fail(p.To, $"HTTP {(int)response.StatusCode}: {raw}")));
+                    foreach (var p in chunk)
+                        allResults.Add(Fail(p.To, error, kind, (int)response.StatusCode, retryAfter));
                     continue;
                 }
 
-                var responses = JsonSerializer.Deserialize<List<PostmarkSendResponse>>(
-                    raw, JsonOptions) ?? new List<PostmarkSendResponse>();
+                var responses = string.IsNullOrWhiteSpace(raw)
+                    ? new List<PostmarkSendResponse>()
+                    : JsonSerializer.Deserialize<List<PostmarkSendResponse>>(raw, NotifyJsonOptions.CamelCase) ?? new List<PostmarkSendResponse>();
 
-                for (var i = 0; i < chunkList.Count; i++)
+                for (var i = 0; i < chunk.Length; i++)
                 {
-                    var payload = chunkList[i];
+                    var payload = chunk[i];
                     var r = i < responses.Count ? responses[i] : null;
-                    var errorCode = r?.ErrorCode ?? 0;
-
-                    if (errorCode == 0)
+                    if (r is not null && r.ErrorCode == 0)
                     {
                         allResults.Add(new NotifyResult
                         {
                             Success = true,
                             Channel = ChannelName,
                             Provider = "postmark",
-                            ProviderId = r?.MessageId,
+                            ProviderId = r.MessageId,
+                            StatusCode = (int)response.StatusCode,
                             Recipient = payload.To,
                             SentAt = DateTime.UtcNow
                         });
                     }
+                    else if (r is null)
+                    {
+                        allResults.Add(Fail(payload.To, "Missing Postmark batch response entry.", FailureKind.Transient, (int)response.StatusCode));
+                    }
                     else
                     {
-                        allResults.Add(Fail(payload.To,
-                            $"Postmark error {errorCode}: {r?.Message}"));
+                        allResults.Add(Fail(
+                            payload.To,
+                            $"Postmark error {r.ErrorCode}: {HttpDeliveryHelper.RedactSecret(r.Message ?? string.Empty, _options.ApiKey)}",
+                            ClassifyPostmarkError(r.ErrorCode),
+                            (int)response.StatusCode));
                     }
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Postmark: exception in bulk chunk");
-                allResults.AddRange(chunkList.Select(p => Fail(p.To, ex.Message)));
+                var safeError = HttpDeliveryHelper.RedactSecret(ex.Message, _options.ApiKey);
+                var kind = HttpDeliveryHelper.ClassifyException(ex, ct);
+                foreach (var p in chunk)
+                    allResults.Add(Fail(p.To, safeError, kind));
             }
         }
 
@@ -179,15 +192,12 @@ public sealed class PostmarkChannel : NotificationChannelBase
         };
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
-
     private PostmarkMessage BuildMessage(NotificationPayload payload)
     {
-        var isHtml = payload.Body is not null &&
-                     payload.Body.TrimStart().StartsWith("<");
+        var isHtml = EmailContentHelper.IsHtml(payload);
         return new PostmarkMessage
         {
-            From = $"{_options.FromName} <{_options.FromEmail}>",
+            From = EmailContentHelper.FormatFromAddress(_options.FromEmail, _options.FromName),
             To = payload.To,
             Subject = payload.Subject ?? string.Empty,
             HtmlBody = isHtml ? payload.Body : null,
@@ -195,31 +205,39 @@ public sealed class PostmarkChannel : NotificationChannelBase
         };
     }
 
+    private static FailureKind ClassifyPostmarkError(int errorCode) =>
+        errorCode switch
+        {
+            10 or 11 or 100 or 405 => FailureKind.Terminal,
+            300 or 400 or 402 or 403 or 406 or 409 or 411 => FailureKind.InvalidPayload,
+            429 => FailureKind.RateLimited,
+            _ => FailureKind.Unknown
+        };
+
     private void AddHeaders(HttpRequestMessage request)
     {
         request.Headers.Add("X-Postmark-Server-Token", _options.ApiKey);
         request.Headers.Add("Accept", "application/json");
     }
 
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "postmark",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class PostmarkMessage
 {

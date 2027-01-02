@@ -30,4 +30,12 @@ public static class ServiceCollectionExtensions
             new NotifyOptions { Push = new PushOptions { Fcm = options } });
         return services;
     }
+
+    /// <summary>
+    /// Adds the FCM channel adapter. Alias for <see cref="AddRecurPixelFcm"/>.
+    /// </summary>
+    public static IServiceCollection AddFcmChannel(
+        this IServiceCollection services,
+        FcmOptions options)
+        => services.AddRecurPixelFcm(options);
 }

@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Channels;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -106,14 +107,13 @@ internal sealed class NotifyService : INotifyService
         _logger.LogDebug("Event={Event} active channels after conditions: {Active}",
             eventName, string.Join(",", activeChannels));
 
-        var channelResults = new List<NotifyResult>();
-        var dispatchedResults = new List<NotifyResult>(); // only actual dispatch attempts — drives the hook
+        var safeMetadata = EmailContentHelper.StripSensitiveMetadata(context.Metadata);
 
-        // Dispatch each active channel, logging a warning when no payload is provided
-        foreach (var channelName in activeChannels)
+        // Dispatch all active channels in parallel, preserving activeChannels order.
+        var dispatchTasks = activeChannels.Select(async channelName =>
         {
             if (ct.IsCancellationRequested)
-                break;
+                return (Result: (NotifyResult?)null, WasDispatched: false);
 
             var payload = ResolveChannelPayload(context.Channels, channelName);
             if (payload is null)
@@ -124,14 +124,13 @@ internal sealed class NotifyService : INotifyService
                     "Ensure UseChannels() uses logical names (e.g. \"email\", not \"email:sendgrid\").",
                     eventName, channelName);
 
-                channelResults.Add(new NotifyResult
+                return (Result: (NotifyResult?)new NotifyResult
                 {
                     Success = false,
                     Channel = channelName,
                     Error   = $"No payload for channel '{channelName}' in NotifyContext.Channels.",
                     SentAt  = DateTime.UtcNow
-                });
-                continue;
+                }, WasDispatched: false);
             }
 
             var channelOverride = ResolveChannelOverride(context.ChannelOverrides, channelName);
@@ -144,11 +143,23 @@ internal sealed class NotifyService : INotifyService
                 eventName,
                 bulkBatchId);
             dispatchResult.EventName    = eventName;
-            dispatchResult.Metadata     = context.Metadata;
+            dispatchResult.Metadata     = safeMetadata;
             dispatchResult.Subject      = payload.Subject;
             dispatchResult.BulkBatchId  = bulkBatchId;
-            channelResults.Add(dispatchResult);
-            dispatchedResults.Add(dispatchResult);
+            return (Result: (NotifyResult?)dispatchResult, WasDispatched: true);
+        }).ToList();
+
+        var outcomes = await Task.WhenAll(dispatchTasks);
+
+        var channelResults = new List<NotifyResult>(outcomes.Length);
+        var dispatchedResults = new List<NotifyResult>(outcomes.Length); // only actual dispatch attempts — drives the hook
+        foreach (var (result, wasDispatched) in outcomes)
+        {
+            if (result is null)
+                continue;
+            channelResults.Add(result);
+            if (wasDispatched)
+                dispatchedResults.Add(result);
         }
 
         if (channelResults.Count == 0)
@@ -162,7 +173,7 @@ internal sealed class NotifyService : INotifyService
         }
 
         // Fire delivery hook only for actual dispatch attempts (not missing-payload skips)
-        await InvokeDeliveryHookAsync(dispatchedResults);
+        await InvokeDeliveryHookAsync(dispatchedResults, ct);
 
         // Cross-channel fallback: only when ALL primary dispatches failed, not canceled, and a chain is defined
         var dispatched = activeChannels
@@ -178,9 +189,11 @@ internal sealed class NotifyService : INotifyService
                 eventName);
 
             var fallbackResult = await TryFallbackChainAsync(
+                eventDef,
                 eventDef.FallbackChain,
                 dispatched,
                 context,
+                safeMetadata,
                 eventName,
                 bulkBatchId,
                 retryOptions,
@@ -242,9 +255,11 @@ internal sealed class NotifyService : INotifyService
     /// Fires the delivery hook for every attempt. Returns <c>null</c> if all fail.
     /// </summary>
     private async Task<NotifyResult?> TryFallbackChainAsync(
+        EventDefinition eventDef,
         IReadOnlyList<string> chain,
         HashSet<string> alreadyDispatched,
         NotifyContext context,
+        Dictionary<string, object>? safeMetadata,
         string eventName,
         string? bulkBatchId,
         RetryOptions? retryOptions,
@@ -258,6 +273,12 @@ internal sealed class NotifyService : INotifyService
             if (alreadyDispatched.Contains(channel))
             {
                 _logger.LogDebug("Fallback chain: skipping channel={Channel} — already attempted.", channel);
+                continue;
+            }
+
+            if (eventDef.Conditions.TryGetValue(channel, out var condition) && !condition(context))
+            {
+                _logger.LogDebug("Fallback chain: skipping channel={Channel} — condition returned false.", channel);
                 continue;
             }
 
@@ -282,11 +303,11 @@ internal sealed class NotifyService : INotifyService
                 usedFallback: true);
             result.UsedFallback = true;
             result.EventName    = eventName;
-            result.Metadata     = context.Metadata;
+            result.Metadata     = safeMetadata;
             result.Subject      = payload.Subject;
             result.BulkBatchId  = bulkBatchId;
 
-            await InvokeHookSafe(result);
+            await InvokeHookSafe(result, ct);
 
             if (result.Success)
             {
@@ -376,15 +397,15 @@ internal sealed class NotifyService : INotifyService
         };
     }
 
-    private async Task InvokeDeliveryHookAsync(IEnumerable<NotifyResult> results)
+    private async Task InvokeDeliveryHookAsync(IEnumerable<NotifyResult> results, CancellationToken ct)
     {
         if (!_orchOptions.HasDeliveryHandlers && _observers.Count == 0) return;
 
-        var hookTasks = results.Select(r => InvokeHookSafe(r));
+        var hookTasks = results.Select(r => InvokeHookSafe(r, ct));
         await Task.WhenAll(hookTasks);
     }
 
-    private async Task InvokeHookSafe(NotifyResult result)
+    private async Task InvokeHookSafe(NotifyResult result, CancellationToken ct)
     {
         if (_orchOptions.HasDeliveryHandlers)
         {
@@ -396,7 +417,7 @@ internal sealed class NotifyService : INotifyService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogDebug(ex, "OnDelivery hook threw for channel={Channel}", result.Channel);
+                    _logger.LogWarning(ex, "OnDelivery hook threw for channel={Channel}", result.Channel);
                 }
             }
         }
@@ -405,11 +426,11 @@ internal sealed class NotifyService : INotifyService
         {
             try
             {
-                await observer.OnDeliveryAsync(result);
+                await observer.OnDeliveryAsync(result, ct);
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "INotifyDeliveryObserver threw for channel={Channel}", result.Channel);
+                _logger.LogWarning(ex, "INotifyDeliveryObserver threw for channel={Channel}", result.Channel);
             }
         }
     }

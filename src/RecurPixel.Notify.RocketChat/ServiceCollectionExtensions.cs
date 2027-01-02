@@ -16,6 +16,7 @@ public static class ServiceCollectionExtensions
         this IServiceCollection services,
         RocketChatOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         new RocketChatRegistrar().Register(services,
             new NotifyOptions { RocketChat = options });
         return services;

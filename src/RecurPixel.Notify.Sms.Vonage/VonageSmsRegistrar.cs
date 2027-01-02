@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -21,7 +22,8 @@ internal sealed class VonageSmsRegistrar : IAdapterRegistrar
             o.FromNumber = opts.FromNumber;
         });
         services.AddHttpClient("sms:vonage", http =>
-            http.Timeout = TimeSpan.FromSeconds(30));
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
         services.TryAddKeyedSingleton<INotificationChannel, VonageSmsChannel>("sms:vonage");
     }
 }

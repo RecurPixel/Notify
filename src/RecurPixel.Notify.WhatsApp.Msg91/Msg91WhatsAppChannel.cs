@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -48,6 +49,9 @@ public sealed class Msg91WhatsAppChannel : NotificationChannelBase
                 ? payload.Body ?? string.Empty
                 : $"{payload.Subject}\n\n{payload.Body}";
 
+            if (string.IsNullOrWhiteSpace(message))
+                return Fail(payload.To, "Message text cannot be empty.", FailureKind.InvalidPayload);
+
             var body = new Msg91WhatsAppRequest
             {
                 IntegratedNumber = _options.IntegratedNumber,
@@ -65,30 +69,37 @@ public sealed class Msg91WhatsAppChannel : NotificationChannelBase
             request.Headers.Add("Authkey", _options.AuthKey);
             request.Content = JsonContent.Create(body, options: JsonOptions);
 
-            var response = await http.SendAsync(request, ct);
-            var raw      = await response.Content.ReadAsStringAsync(ct);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            var statusCode = (int)response.StatusCode;
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct);
 
             if (!response.IsSuccessStatusCode)
             {
+                var redacted = HttpDeliveryHelper.RedactSecret($"HTTP {statusCode}: {raw}", _options.AuthKey);
                 _logger.LogDebug(
                     "MSG91 WhatsApp: send failed for {To}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
+                    payload.To, statusCode, HttpDeliveryHelper.RedactSecret(raw, _options.AuthKey));
 
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                return Fail(
+                    payload.To,
+                    redacted,
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    statusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
             var result = JsonSerializer.Deserialize<Msg91WhatsAppResponse>(raw, JsonOptions);
 
-            if (result?.Type != "success")
+            if (!string.Equals(result?.Type, "success", StringComparison.OrdinalIgnoreCase))
             {
-                var error = $"MSG91 error: {result?.Message}";
+                var error = HttpDeliveryHelper.RedactSecret($"MSG91 error: {result?.Message}", _options.AuthKey);
                 _logger.LogDebug("MSG91 WhatsApp: API error for {To}. {Error}", payload.To, error);
-                return Fail(payload.To, error);
+                return Fail(payload.To, error, FailureKind.Terminal, statusCode);
             }
 
             _logger.LogDebug(
                 "MSG91 WhatsApp: sent to {To}. RequestId {RequestId}",
-                payload.To, result.Message);
+                payload.To, result!.Message);
 
             return new NotifyResult
             {
@@ -97,26 +108,42 @@ public sealed class Msg91WhatsAppChannel : NotificationChannelBase
                 Provider   = "msg91",
                 ProviderId = result.Message,
                 Recipient  = payload.To,
+                StatusCode = statusCode,
                 SentAt     = DateTime.UtcNow
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "MSG91 WhatsApp: exception sending to {To}", payload.To);
-            return Fail(payload.To, ex.Message);
+            return Fail(
+                payload.To,
+                HttpDeliveryHelper.RedactSecret(ex.Message, _options.AuthKey),
+                HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind = FailureKind.Unknown,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
-        Success   = false,
-        Channel   = ChannelName,
-        Provider  = "msg91",
-        Recipient = to,
-        Error     = error,
-        SentAt    = DateTime.UtcNow
+        Success     = false,
+        Channel     = ChannelName,
+        Provider    = "msg91",
+        Recipient   = to,
+        Error       = error,
+        FailureKind = kind,
+        StatusCode  = statusCode,
+        RetryAfter  = retryAfter,
+        SentAt      = DateTime.UtcNow
     };
 
     private static readonly JsonSerializerOptions JsonOptions = new()

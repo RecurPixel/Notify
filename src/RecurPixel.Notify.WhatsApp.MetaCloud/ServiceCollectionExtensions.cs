@@ -31,4 +31,12 @@ public static class ServiceCollectionExtensions
             new NotifyOptions { WhatsApp = new WhatsAppOptions { MetaCloud = options } });
         return services;
     }
+
+    /// <summary>
+    /// Alias for <see cref="AddRecurPixelWhatsAppMetaCloud"/> matching the <c>Add*Channel</c> naming convention.
+    /// </summary>
+    public static IServiceCollection AddMetaCloudWhatsAppChannel(
+        this IServiceCollection services,
+        MetaCloudOptions options)
+        => services.AddRecurPixelWhatsAppMetaCloud(options);
 }

@@ -1,31 +1,46 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
-using Twilio;
+using RecurPixel.Notify.Internal;
+using Twilio.Clients;
+using Twilio.Exceptions;
+using Twilio.Http;
 using Twilio.Rest.Api.V2010.Account;
 
 namespace RecurPixel.Notify.Channels;
 
 /// <summary>
 /// SMS channel adapter for Twilio.
-/// No native bulk API — bulk is handled automatically by the base class loop.
+/// Uses an isolated <see cref="TwilioRestClient"/> backed by <see cref="IHttpClientFactory"/>
+/// so concurrent SMS and WhatsApp sends never race on global static <c>TwilioClient</c>.
 /// </summary>
 public sealed class TwilioSmsChannel : NotificationChannelBase
 {
     private readonly TwilioOptions _options;
+    private readonly IHttpClientFactory? _httpClientFactory;
     private readonly ILogger<TwilioSmsChannel> _logger;
 
     /// <inheritdoc />
     public override string ChannelName => "sms";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="TwilioSmsChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="TwilioSmsChannel"/>.</summary>
     public TwilioSmsChannel(
         IOptionsMonitor<TwilioOptions> options,
         ILogger<TwilioSmsChannel> logger)
+        : this(options, httpClientFactory: null, logger)
+    {
+    }
+
+    /// <summary>Initialises a new instance of <see cref="TwilioSmsChannel"/> with <see cref="IHttpClientFactory"/>.</summary>
+    [ActivatorUtilitiesConstructor]
+    public TwilioSmsChannel(
+        IOptionsMonitor<TwilioOptions> options,
+        IHttpClientFactory? httpClientFactory,
+        ILogger<TwilioSmsChannel> logger)
     {
         _options = options.Get(TwilioSmsRegistrar.OptionsName);
+        _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
 
@@ -34,20 +49,21 @@ public sealed class TwilioSmsChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         _logger.LogDebug("Twilio SMS: attempting send to {Recipient}", payload.To);
 
         try
         {
-            TwilioClient.Init(_options.AccountSid, _options.AuthToken);
+            var httpClient = _httpClientFactory is not null
+                ? new SystemNetHttpClient(_httpClientFactory.CreateClient(TwilioSmsRegistrar.OptionsName))
+                : null;
+            var client = new TwilioRestClient(_options.AccountSid, _options.AuthToken, httpClient: httpClient);
 
             var message = await MessageResource.CreateAsync(
                 to: new global::Twilio.Types.PhoneNumber(payload.To),
                 from: new global::Twilio.Types.PhoneNumber(_options.FromNumber),
-                body: payload.Body);
-
-            _logger.LogDebug(
-                "Twilio SMS: send succeeded to {Recipient} sid={Sid}",
-                payload.To, message.Sid);
+                body: payload.Body,
+                client: client).ConfigureAwait(false);
 
             return new NotifyResult
             {
@@ -59,23 +75,38 @@ public sealed class TwilioSmsChannel : NotificationChannelBase
                 SentAt = DateTime.UtcNow
             };
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _logger.LogDebug(ex,
-                "Twilio SMS: send failed for {Recipient}", payload.To);
-
+            throw;
+        }
+        catch (ApiException ex)
+        {
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.AccountSid, _options.AuthToken);
             return new NotifyResult
             {
                 Success = false,
                 Channel = ChannelName,
                 Provider = "twilio",
                 Recipient = payload.To,
-                Error = ex.Message,
+                Error = safeError,
+                StatusCode = ex.Status,
+                FailureKind = HttpDeliveryHelper.ClassifyStatusCode(ex.Status),
+                SentAt = DateTime.UtcNow
+            };
+        }
+        catch (Exception ex)
+        {
+            var safeError = HttpDeliveryHelper.RedactSecrets(ex.Message, _options.AccountSid, _options.AuthToken);
+            return new NotifyResult
+            {
+                Success = false,
+                Channel = ChannelName,
+                Provider = "twilio",
+                Recipient = payload.To,
+                Error = safeError,
+                FailureKind = HttpDeliveryHelper.ClassifyException(ex, ct),
                 SentAt = DateTime.UtcNow
             };
         }
     }
-
-    // No SendBulkAsync override — Twilio has no native SMS bulk API.
-    // The base class loop handles bulk automatically.
 }

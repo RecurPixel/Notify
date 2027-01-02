@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify.Channels;
 
@@ -19,13 +20,12 @@ public sealed class ExpoChannel : NotificationChannelBase
     private readonly ILogger<ExpoChannel> _logger;
 
     private const string SendEndpoint = "https://exp.host/--/api/v2/push/send";
+    private const int MaxBatchResponseBytes = 256 * 1024;
 
     /// <inheritdoc />
     public override string ChannelName => "push";
 
-    /// <summary>
-    /// Initialises a new instance of <see cref="ExpoChannel"/>.
-    /// </summary>
+    /// <summary>Initialises a new instance of <see cref="ExpoChannel"/>.</summary>
     public ExpoChannel(
         IOptions<ExpoOptions> options,
         IHttpClientFactory httpClientFactory,
@@ -41,138 +41,164 @@ public sealed class ExpoChannel : NotificationChannelBase
         NotificationPayload payload,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Expo: sending push to token {DeviceToken}",
-            payload.To);
+        _logger.LogDebug("Expo: sending push to token {DeviceToken}", payload.To);
 
         try
         {
             var message = BuildMessage(payload);
-
             var http = _httpClientFactory.CreateClient("push:expo");
             using var request = BuildRequest(new[] { message });
-            var response = await http.SendAsync(request, ct);
-            var raw = await response.Content.ReadAsStringAsync(ct);
+
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, ct: ct).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogDebug(
-                    "Expo: send failed for token {DeviceToken}. Status {Status}. Body {Body}",
-                    payload.To, (int)response.StatusCode, raw);
-
-                return Fail(payload.To, $"HTTP {(int)response.StatusCode}: {raw}");
+                var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.AccessToken);
+                return Fail(
+                    payload.To,
+                    $"HTTP {(int)response.StatusCode}: {safeRaw}",
+                    HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode),
+                    (int)response.StatusCode,
+                    HttpDeliveryHelper.ExtractRetryAfter(response));
             }
 
-            var result = JsonSerializer.Deserialize<ExpoPushResponse>(raw, JsonOptions);
-            var ticket = result?.Data?.FirstOrDefault();
+            var result = string.IsNullOrWhiteSpace(raw)
+                ? null
+                : JsonSerializer.Deserialize<ExpoPushResponse>(raw, NotifyJsonOptions.CamelCase);
 
-            if (ticket?.Status == "error")
+            if (result?.Errors is { Count: > 0 })
             {
-                var error = $"Expo error {ticket.Details?.Error}: {ticket.Message}";
-                _logger.LogDebug(
-                    "Expo: push ticket error for token {DeviceToken}. {Error}",
-                    payload.To, error);
-
-                return Fail(payload.To, error);
+                var firstErr = result.Errors[0];
+                return Fail(
+                    payload.To,
+                    HttpDeliveryHelper.RedactSecret($"Expo error {firstErr.Code}: {firstErr.Message}", _options.AccessToken),
+                    FailureKind.InvalidPayload,
+                    (int)response.StatusCode);
             }
 
-            var ticketId = ticket?.Id;
-
-            _logger.LogDebug(
-                "Expo: push sent to token {DeviceToken}. TicketId {TicketId}",
-                payload.To, ticketId);
+            var ticket = result?.Data?.FirstOrDefault();
+            if (ticket is null || !string.Equals(ticket.Status, "ok", StringComparison.OrdinalIgnoreCase))
+            {
+                var error = ticket is null
+                    ? "Expo returned no push ticket."
+                    : $"Expo error {ticket.Details?.Error}: {ticket.Message}";
+                return Fail(
+                    payload.To,
+                    HttpDeliveryHelper.RedactSecret(error, _options.AccessToken),
+                    ClassifyTicketError(ticket?.Details?.Error),
+                    (int)response.StatusCode);
+            }
 
             return new NotifyResult
             {
                 Success = true,
                 Channel = ChannelName,
                 Provider = "expo",
-                ProviderId = ticketId,
+                ProviderId = ticket.Id,
+                StatusCode = (int)response.StatusCode,
                 Recipient = payload.To,
                 SentAt = DateTime.UtcNow
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex,
-                "Expo: exception sending to token {DeviceToken}",
-                payload.To);
-
-            return Fail(payload.To, ex.Message);
+            return Fail(payload.To, HttpDeliveryHelper.RedactSecret(ex.Message, _options.AccessToken), HttpDeliveryHelper.ClassifyException(ex, ct));
         }
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Uses Expo's push tickets batch API — sends up to 100 messages per call.
-    /// Payloads are chunked into batches of 100 — the Expo recommended limit.
-    /// </remarks>
     public override async Task<BulkNotifyResult> SendBulkAsync(
         IReadOnlyList<NotificationPayload> payloads,
         CancellationToken ct = default)
     {
-        _logger.LogDebug(
-            "Expo: bulk send to {Count} tokens",
-            payloads.Count);
+        if (payloads is null) throw new ArgumentNullException(nameof(payloads));
 
-        var allResults = new List<NotifyResult>();
-        var chunks = payloads.Chunk(100);
-
-        foreach (var chunk in chunks)
+        var allResults = new List<NotifyResult>(payloads.Count);
+        foreach (var chunk in payloads.Chunk(100))
         {
-            var chunkList = chunk.ToList();
+            ct.ThrowIfCancellationRequested();
 
             try
             {
-                var messages = chunkList.Select(BuildMessage).ToList();
-
+                var messages = chunk.Select(BuildMessage).ToList();
                 var http = _httpClientFactory.CreateClient("push:expo");
                 using var request = BuildRequest(messages);
-                var response = await http.SendAsync(request, ct);
-                var raw = await response.Content.ReadAsStringAsync(ct);
+
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var raw = await HttpDeliveryHelper.ReadBoundedSnippetAsync(response.Content, MaxBatchResponseBytes, ct: ct).ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug(
-                        "Expo: bulk chunk failed. Status {Status}. Body {Body}",
-                        (int)response.StatusCode, raw);
+                    var safeRaw = HttpDeliveryHelper.RedactSecret(raw, _options.AccessToken);
+                    var kind = HttpDeliveryHelper.ClassifyStatusCode(response.StatusCode);
+                    var retryAfter = HttpDeliveryHelper.ExtractRetryAfter(response);
+                    var error = $"HTTP {(int)response.StatusCode}: {safeRaw}";
 
-                    allResults.AddRange(chunkList.Select(p =>
-                        Fail(p.To, $"HTTP {(int)response.StatusCode}: {raw}")));
+                    foreach (var p in chunk)
+                        allResults.Add(Fail(p.To, error, kind, (int)response.StatusCode, retryAfter));
                     continue;
                 }
 
-                var result = JsonSerializer.Deserialize<ExpoPushResponse>(raw, JsonOptions);
-                var tickets = result?.Data ?? new List<ExpoPushTicket>();
+                var result = string.IsNullOrWhiteSpace(raw)
+                    ? null
+                    : JsonSerializer.Deserialize<ExpoPushResponse>(raw, NotifyJsonOptions.CamelCase);
 
-                for (var i = 0; i < chunkList.Count; i++)
+                if (result?.Errors is { Count: > 0 })
                 {
-                    var payload = chunkList[i];
+                    var firstErr = result.Errors[0];
+                    var error = HttpDeliveryHelper.RedactSecret($"Expo error {firstErr.Code}: {firstErr.Message}", _options.AccessToken);
+                    foreach (var p in chunk)
+                        allResults.Add(Fail(p.To, error, FailureKind.InvalidPayload, (int)response.StatusCode));
+                    continue;
+                }
+
+                var tickets = result?.Data ?? new List<ExpoPushTicket>();
+                for (var i = 0; i < chunk.Length; i++)
+                {
+                    var payload = chunk[i];
                     var ticket = i < tickets.Count ? tickets[i] : null;
 
-                    if (ticket?.Status == "error")
-                    {
-                        allResults.Add(Fail(payload.To,
-                            $"Expo error {ticket.Details?.Error}: {ticket.Message}"));
-                    }
-                    else
+                    if (ticket is not null && string.Equals(ticket.Status, "ok", StringComparison.OrdinalIgnoreCase))
                     {
                         allResults.Add(new NotifyResult
                         {
                             Success = true,
                             Channel = ChannelName,
                             Provider = "expo",
-                            ProviderId = ticket?.Id,
+                            ProviderId = ticket.Id,
+                            StatusCode = (int)response.StatusCode,
                             Recipient = payload.To,
                             SentAt = DateTime.UtcNow
                         });
                     }
+                    else
+                    {
+                        var error = ticket is null
+                            ? "Missing Expo push ticket in batch response."
+                            : $"Expo error {ticket.Details?.Error}: {ticket.Message}";
+                        allResults.Add(Fail(
+                            payload.To,
+                            HttpDeliveryHelper.RedactSecret(error, _options.AccessToken),
+                            ticket is null ? FailureKind.Transient : ClassifyTicketError(ticket.Details?.Error),
+                            (int)response.StatusCode));
+                    }
                 }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Expo: exception in bulk chunk");
-                allResults.AddRange(chunkList.Select(p => Fail(p.To, ex.Message)));
+                var safeError = HttpDeliveryHelper.RedactSecret(ex.Message, _options.AccessToken);
+                var kind = HttpDeliveryHelper.ClassifyException(ex, ct);
+                foreach (var p in chunk)
+                    allResults.Add(Fail(p.To, safeError, kind));
             }
         }
 
@@ -184,7 +210,14 @@ public sealed class ExpoChannel : NotificationChannelBase
         };
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────
+    private static FailureKind ClassifyTicketError(string? code) =>
+        code switch
+        {
+            "DeviceNotRegistered" or "InvalidCredentials" or "MismatchSenderId" => FailureKind.Terminal,
+            "MessageTooBig" => FailureKind.InvalidPayload,
+            "MessageRateExceeded" => FailureKind.RateLimited,
+            _ => FailureKind.Unknown
+        };
 
     private static ExpoPushMessage BuildMessage(NotificationPayload payload) =>
         new()
@@ -197,34 +230,30 @@ public sealed class ExpoChannel : NotificationChannelBase
     private HttpRequestMessage BuildRequest(IEnumerable<ExpoPushMessage> messages)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, SendEndpoint);
-
         if (!string.IsNullOrEmpty(_options.AccessToken))
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Bearer", _options.AccessToken);
-
-        request.Content = JsonContent.Create(messages, options: JsonOptions);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.AccessToken);
+        request.Content = JsonContent.Create(messages, options: NotifyJsonOptions.CamelCase);
         return request;
     }
 
-    private NotifyResult Fail(string to, string error) => new()
+    private NotifyResult Fail(
+        string to,
+        string error,
+        FailureKind kind,
+        int? statusCode = null,
+        TimeSpan? retryAfter = null) => new()
     {
         Success = false,
         Channel = ChannelName,
         Provider = "expo",
         Recipient = to,
         Error = error,
+        FailureKind = kind,
+        StatusCode = statusCode,
+        RetryAfter = retryAfter,
         SentAt = DateTime.UtcNow
     };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        PropertyNameCaseInsensitive = true
-    };
 }
-
-// ── internal request / response shapes ──────────────────────────────────────
 
 internal sealed class ExpoPushMessage
 {
@@ -242,6 +271,18 @@ internal sealed class ExpoPushResponse
 {
     [JsonPropertyName("data")]
     public List<ExpoPushTicket>? Data { get; set; }
+
+    [JsonPropertyName("errors")]
+    public List<ExpoTopLevelError>? Errors { get; set; }
+}
+
+internal sealed class ExpoTopLevelError
+{
+    [JsonPropertyName("code")]
+    public string? Code { get; set; }
+
+    [JsonPropertyName("message")]
+    public string? Message { get; set; }
 }
 
 internal sealed class ExpoPushTicket

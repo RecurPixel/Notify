@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.Loader;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -83,6 +84,10 @@ public static class ServiceCollectionExtensions
     {
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
+            var name = assembly.GetName().Name;
+            if (name is null || !name.StartsWith("RecurPixel.Notify", StringComparison.OrdinalIgnoreCase))
+                continue;
+
             IEnumerable<Type> types;
             try
             {
@@ -118,7 +123,7 @@ public static class ServiceCollectionExtensions
         {
             var name = Path.GetFileNameWithoutExtension(dll);
             if (loaded.Contains(name)) continue;
-            try { Assembly.LoadFrom(dll); }
+            try { AssemblyLoadContext.Default.LoadFromAssemblyPath(dll); }
             catch { /* ignore — unloadable assemblies are simply not scanned */ }
         }
     }
@@ -174,6 +179,11 @@ public static class ServiceCollectionExtensions
         Check(options.Sms?.Provider, "sms", "Sms", registeredKeys);
         Check(options.Push?.Provider, "push", "Push", registeredKeys);
         Check(options.WhatsApp?.Provider, "whatsapp", "WhatsApp", registeredKeys);
+
+        Check(options.Email?.Fallback, "email", "Email", registeredKeys);
+        Check(options.Sms?.Fallback, "sms", "Sms", registeredKeys);
+        Check(options.Push?.Fallback, "push", "Push", registeredKeys);
+        Check(options.WhatsApp?.Fallback, "whatsapp", "WhatsApp", registeredKeys);
 
         static void CheckProviders(
             Dictionary<string, NamedProviderDefinition>? providers,

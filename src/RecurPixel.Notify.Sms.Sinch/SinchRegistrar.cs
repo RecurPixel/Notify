@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RecurPixel.Notify.Channels;
 using RecurPixel.Notify.Configuration;
+using RecurPixel.Notify.Internal;
 
 namespace RecurPixel.Notify;
 
@@ -19,9 +20,12 @@ internal sealed class SinchRegistrar : IAdapterRegistrar
             o.ServicePlanId = opts.ServicePlanId;
             o.ApiToken      = opts.ApiToken;
             o.FromNumber    = opts.FromNumber;
+            o.Region        = opts.Region;
+            o.BaseUrl       = opts.BaseUrl;
         });
         services.AddHttpClient("sms:sinch", http =>
-            http.Timeout = TimeSpan.FromSeconds(30));
+            http.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => HttpDeliveryHelper.CreateStaticHttpHandler());
         services.TryAddKeyedSingleton<INotificationChannel, SinchChannel>("sms:sinch");
     }
 }

@@ -16,6 +16,7 @@ public static class ServiceCollectionExtensions
         this IServiceCollection services,
         MattermostOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         new MattermostRegistrar().Register(services,
             new NotifyOptions { Mattermost = options });
         return services;
